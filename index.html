@@ -1,0 +1,2817 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<!--
+  ============================================================================
+  BIO STUDIO - Generador visual de G-code para bioimpresion
+
+  Copyright (c) 2026 Adrian Javier Sanz Somoza. Todos los derechos reservados.
+
+  Obra original de Adrian Javier Sanz Somoza.
+  Desarrollo personal, ajeno al alcance del Trabajo de Fin de Grado y a
+  cualquier entidad o grupo de investigacion.
+
+  Queda prohibida su reproduccion, distribucion, comunicacion publica,
+  modificacion o uso, total o parcial, sin autorizacion expresa y por
+  escrito del autor.
+
+  Este archivo se entrega, en su caso, unicamente para consulta. No se
+  concede ninguna licencia de uso ni cesion de derechos.
+  ============================================================================
+-->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="author" content="Adrián Javier Sanz Somoza">
+<meta name="copyright" content="© 2026 Adrián Javier Sanz Somoza. Todos los derechos reservados.">
+<title>BIO STUDIO — Generador de gcode · Adrián Sanz</title>
+<!--
+  ============================================================================
+  BIO STUDIO - Generador visual de G-code para bioimpresion
+  Adrian Sanz Somoza
+  ----------------------------------------------------------------------------
+  Aplicacion web en UN solo archivo, sin dependencias externas y 100% offline.
+
+  Flujo (pensado para alguien SIN idea de programacion):
+    1) Arrastras una placa Petri (P60 o P100) a la cama.
+    2) Dibujas encima la forma que quieres depositar (linea, puntos, patron).
+    3) Ajustas la velocidad segun el caudal del dosificador.
+    4) Descargas el G-code listo para la maquina.
+
+  Envolvente de trabajo:
+    - Cama util 100 x 100 mm, altura Z hasta 100 mm.
+    - Firmware Marlin: G21 / G90 / G28 / G1 / G4 / M84.
+    - El cabezal solo controla XYZ (sin extrusion E, sin calor, sin ventilador).
+    - El dosificador es externo y se arranca/para durante las pausas G4.
+
+  Validacion de seguridad: la descarga se BLOQUEA si alguna coordenada sale de
+  la envolvente o si aparece cualquier comando de calor/extrusion.
+  ============================================================================
+-->
+<style>
+  :root{
+    --bg:#0c0e10; --panel:#15181c; --panel-2:#1b1f24; --panel-3:#232930;
+    --border:#2c333a; --text:#eef1f3; --muted:#9aa3ad;
+    --accent:#14b8a6; --accent-2:#4fd1c5;
+    --danger:#ff6b6b; --success:#51d88a; --warning:#ffcc66;
+    --deposit:#51d88a; --travel:#6b7787; --offporta:#ffcc66;
+    --shadow:0 10px 30px rgba(0,0,0,0.25);
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; font-family:'Segoe UI',system-ui,-apple-system,Arial,sans-serif;
+    background:radial-gradient(1200px 700px at 70% -10%, #16201e 0%, #0c0e10 55%, #090a0c 100%);
+    color:var(--text); overflow:hidden; -webkit-font-smoothing:antialiased;
+  }
+  .app{display:flex; flex-direction:column; height:100vh; min-height:0}
+
+  /* ---------- Barra superior ---------- */
+  .topbar{
+    display:flex; align-items:center; gap:16px; flex-wrap:wrap;
+    padding:10px 16px; background:linear-gradient(180deg,#191d22,#101317);
+    border-bottom:1px solid var(--border); box-shadow:0 3px 14px rgba(0,0,0,.35);
+    position:relative; z-index:2;
+  }
+  .topbar::after{content:''; position:absolute; left:0; right:0; bottom:-1px; height:2px;
+    background:linear-gradient(90deg, transparent, rgba(20,184,166,.55), transparent)}
+  .brand{display:flex; flex-direction:column; line-height:1.15; padding-left:12px; position:relative}
+  .brand::before{content:''; position:absolute; left:0; top:2px; bottom:2px; width:4px; border-radius:3px;
+    background:linear-gradient(180deg,var(--accent-2),var(--accent)); box-shadow:0 0 10px rgba(20,184,166,.6)}
+  .brand .t{font-size:1.05rem; font-weight:800; letter-spacing:.2px}
+  .brand .s{font-size:.72rem; color:var(--muted)}
+  .topbar .spacer{flex:1}
+  .toolgroup{display:flex; gap:6px; align-items:center; flex-wrap:wrap}
+  .sep{width:1px; height:26px; background:var(--border); margin:0 4px}
+
+  button, select, input[type=text], input[type=number]{ font-family:inherit; color:var(--text); }
+  .btn{
+    background:linear-gradient(180deg,#1f242a,#171b20); border:1px solid var(--border); color:var(--text);
+    border-radius:9px; padding:7px 11px; font-size:.82rem; cursor:pointer;
+    box-shadow:0 1px 2px rgba(0,0,0,.3), inset 0 1px 0 rgba(255,255,255,.04);
+    transition:transform .1s, background .12s, border-color .12s, box-shadow .12s;
+  }
+  .btn:hover{background:linear-gradient(180deg,#262d34,#1a2026); border-color:#3a424b; transform:translateY(-1px)}
+  .btn:active{transform:translateY(0)}
+  .btn.active{background:linear-gradient(180deg,#2bd4c0,#11a394); border-color:#2bd4c0; color:#06121f; font-weight:700; box-shadow:0 2px 10px rgba(20,184,166,.45)}
+  .btn.primary{background:linear-gradient(180deg,#2bd4c0,#11a394); border-color:#2bd4c0; color:#06121f; font-weight:700; box-shadow:0 2px 10px rgba(20,184,166,.4)}
+  .btn.primary:hover{filter:brightness(1.07)}
+  .btn.danger{border-color:#5a2a2a}
+  .btn.danger:hover{background:#3a1e1e}
+  .btn.small{padding:5px 8px; font-size:.76rem}
+  .btn:disabled{opacity:.45; cursor:not-allowed}
+
+  .filename-wrap{display:flex; align-items:center; gap:6px; font-size:.8rem; color:var(--muted)}
+  .filename-wrap input{
+    background:var(--panel-2); border:1px solid var(--border); border-radius:8px;
+    padding:6px 8px; width:120px; text-transform:uppercase; letter-spacing:.5px;
+  }
+  .filename-wrap .ext{color:var(--muted)}
+
+  /* ---------- Zona principal ---------- */
+  .main{
+    flex:1; display:grid; grid-template-columns:290px 1fr; gap:12px;
+    padding:12px; min-height:0;
+  }
+  .col{min-height:0; overflow:auto; display:flex; flex-direction:column; gap:12px}
+  .col::-webkit-scrollbar{width:10px}
+  .col::-webkit-scrollbar-thumb{background:#243040; border-radius:8px}
+
+  .panel{
+    background:linear-gradient(180deg,#171b20,#11141a); border:1px solid var(--border); border-radius:16px;
+    padding:15px; box-shadow:0 10px 28px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,255,255,.04);
+  }
+  .panel h2{margin:0 0 12px; font-size:.92rem; font-weight:700; letter-spacing:.3px}
+  .panel h3{margin:14px 0 8px; font-size:.78rem; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:.6px}
+
+  .field{margin-bottom:13px}
+  .field:last-child{margin-bottom:0}
+  .field label{display:flex; justify-content:space-between; align-items:baseline; font-size:.8rem; margin-bottom:6px}
+  .field label .val{font-weight:700; color:var(--accent-2)}
+  .field label .val small{color:var(--muted); font-weight:400}
+  input[type=range]{width:100%; accent-color:var(--accent); cursor:pointer}
+  input[type=number]{
+    background:var(--panel-2); border:1px solid var(--border); border-radius:8px;
+    padding:6px 8px; width:100%;
+  }
+  select{
+    background:var(--panel-2); border:1px solid var(--border); border-radius:8px;
+    padding:7px 8px; width:100%; cursor:pointer;
+  }
+  .speedmarks{display:flex; justify-content:space-between; font-size:.66rem; color:var(--muted); margin-top:3px}
+  .speedmarks span.on{color:var(--accent-2); font-weight:700}
+
+  .row2{display:grid; grid-template-columns:1fr 1fr; gap:8px}
+  .row2 .field{margin-bottom:0}
+
+  .check{display:flex; align-items:center; gap:8px; font-size:.82rem; cursor:pointer; user-select:none}
+  .check input{width:16px; height:16px; accent-color:var(--accent)}
+
+  .note{font-size:.72rem; color:var(--muted); line-height:1.4; margin-top:6px}
+  .pill{display:inline-block; background:var(--panel-3); border:1px solid var(--border); border-radius:20px; padding:3px 9px; font-size:.72rem; margin:2px 2px 0 0}
+
+  /* ---------- Plegables "Avanzado" (acordeon nativo <details>, CERRADOS por defecto) ---------- */
+  details.adv{margin-top:12px; border-top:1px dashed var(--border); padding-top:10px}
+  details.adv>summary{list-style:none; cursor:pointer; user-select:none; display:flex; align-items:center; gap:6px;
+    font-size:.74rem; font-weight:700; letter-spacing:.4px; color:var(--accent-2); text-transform:uppercase}
+  details.adv>summary::-webkit-details-marker{display:none}
+  details.adv>summary::after{content:'▾'; margin-left:auto; color:var(--muted); transition:transform .15s}
+  details.adv[open]>summary::after{transform:rotate(180deg)}
+  details.adv .adv-body{margin-top:12px}
+  details.adv:not([open])>.adv-body{display:none}   /* colapso EXPLICITO: robusto aunque el render no colapse <details> nativo */
+
+  /* menu "Opciones" plegable de la barra de camara 3D */
+  .cam-more{position:relative}
+  .cam-more>summary{list-style:none; cursor:pointer}
+  .cam-more>summary::-webkit-details-marker{display:none}
+  .cam-more-pop{position:absolute; top:118%; right:0; display:flex; flex-direction:column; gap:6px; z-index:30;
+    background:rgba(14,20,28,.96); border:1px solid var(--border); border-radius:10px; padding:7px; box-shadow:0 10px 24px rgba(0,0,0,.5)}
+  .cam-more:not([open])>.cam-more-pop{display:none}   /* colapso EXPLICITO del menu Opciones */
+
+  /* ---------- Velocidad destacada (control principal) ---------- */
+  .speedbox{background:linear-gradient(180deg,#1b2026,#141820); border:1px solid var(--border); border-radius:12px; padding:13px; box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
+  .speedbox .big{font-size:1.7rem; font-weight:800; text-align:center; font-variant-numeric:tabular-nums;
+    background:linear-gradient(180deg,#bdeee6,#2bd4c0); -webkit-background-clip:text; background-clip:text; -webkit-text-fill-color:transparent;}
+  .speedbox .big small{font-size:.78rem; color:var(--muted); font-weight:600; -webkit-text-fill-color:var(--muted)}
+  .speed-btns{display:flex; gap:6px; margin-top:8px}
+  .speed-btns .btn{flex:1; text-align:center}
+
+  /* ---------- Paleta de placas Petri (arrastrables) ---------- */
+  .dish-palette{display:flex; gap:12px; margin-top:4px}
+  .dish-chip{
+    flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:2px; padding:12px 6px; border-radius:999px; aspect-ratio:1/1;
+    background:
+      radial-gradient(circle at 38% 30%, rgba(255,255,255,.22), rgba(255,255,255,0) 42%),
+      radial-gradient(circle at 50% 55%, rgba(20,184,166,.22), rgba(15,90,82,.06) 70%),
+      linear-gradient(180deg,#19211f,#121917);
+    border:2px solid #2f6f68; color:var(--accent-2);
+    font-weight:800; font-size:1.05rem; cursor:grab; user-select:none; text-align:center;
+    box-shadow:0 6px 16px rgba(0,0,0,.4), inset 0 2px 6px rgba(255,255,255,.10), inset 0 -6px 14px rgba(0,0,0,.35);
+    transition:transform .1s, border-color .12s, box-shadow .12s;
+  }
+  .dish-chip small{font-size:.62rem; color:var(--muted); font-weight:600}
+  .dish-chip:hover{border-color:var(--accent-2); box-shadow:0 8px 22px rgba(0,0,0,.45), 0 0 0 3px rgba(20,184,166,.16), inset 0 2px 6px rgba(255,255,255,.12); transform:translateY(-2px)}
+  .dish-chip:active{cursor:grabbing; transform:translateY(0)}
+  .dish-chip.dragging{opacity:.5}
+
+  /* ---------- Canvas ---------- */
+  .canvas-col{min-height:0; display:flex; flex-direction:column; gap:8px}
+  .canvas-wrap{
+    position:relative; flex:1; min-height:0;
+    background:#0c0e11; border:1px solid var(--border); border-radius:16px; overflow:hidden;
+    box-shadow:0 14px 40px rgba(0,0,0,.4), inset 0 0 0 1px rgba(255,255,255,.02);
+  }
+  #bed{width:100%; height:100%; display:block; cursor:crosshair}
+  .canvas-wrap.drop-hint{outline:2px dashed var(--accent); outline-offset:-6px}
+  .overlay-tl{position:absolute; top:8px; left:10px; font-size:.72rem; color:var(--muted); pointer-events:none; background:rgba(8,12,18,.6); padding:3px 7px; border-radius:6px}
+  .overlay-tr{position:absolute; top:8px; right:10px; font-size:.74rem; color:var(--accent-2); pointer-events:none; background:rgba(8,12,18,.6); padding:3px 7px; border-radius:6px; font-variant-numeric:tabular-nums}
+  .legend{display:flex; gap:14px; flex-wrap:wrap; font-size:.72rem; color:var(--muted); padding:0 4px}
+  .legend i{display:inline-block; width:14px; height:3px; border-radius:2px; margin-right:5px; vertical-align:middle}
+  .legend .dep{background:var(--deposit)}
+  .legend .tr{background:var(--travel)}
+  .legend .op{background:var(--offporta)}
+  .legend .bad{background:var(--danger)}
+
+  /* ---------- Pie / salida ---------- */
+  .footer{
+    background:var(--panel); border-top:1px solid var(--border);
+    padding:10px 16px; display:flex; flex-direction:column; gap:8px; max-height:38vh; overflow:auto;
+  }
+  .outrow{display:flex; align-items:center; gap:14px; flex-wrap:wrap}
+  .btn-generate{
+    background:linear-gradient(180deg,#63e29c,#3fc47e); border:1px solid #63e29c; color:#062012;
+    font-weight:800; font-size:.95rem; padding:12px 24px; border-radius:12px; cursor:pointer;
+    box-shadow:0 6px 18px rgba(81,216,138,.35), inset 0 1px 0 rgba(255,255,255,.25);
+    transition:transform .1s, filter .12s, box-shadow .12s;
+  }
+  .btn-generate:hover{filter:brightness(1.06); transform:translateY(-1px); box-shadow:0 9px 24px rgba(81,216,138,.45)}
+  .btn-generate:active{transform:translateY(0)}
+  .summary{font-size:.85rem; color:var(--text)}
+  .summary b{color:var(--accent-2)}
+  .warnings{display:flex; flex-direction:column; gap:5px}
+  .warn{font-size:.78rem; padding:6px 10px; border-radius:8px; border:1px solid}
+  .warn.info{background:#142434; border-color:#244a66; color:var(--accent-2)}
+  .warn.warning{background:#2a2410; border-color:#5a4a1e; color:var(--warning)}
+  .warn.error{background:#2a1414; border-color:#5a2424; color:var(--danger)}
+  .warn.ok{background:#13241a; border-color:#245a38; color:var(--success)}
+
+  /* banner de BLOQUEO (coordenada fuera del bed / calor): rojo, imposible de ignorar */
+  .block-banner{background:#3a0f0f; border:2px solid var(--danger); color:#ffd9d9;
+    font-weight:800; font-size:.92rem; line-height:1.45; padding:12px 14px; border-radius:10px;
+    margin-top:6px; box-shadow:0 0 0 3px rgba(255,107,107,.15); animation:blockPulse 1.1s ease-in-out infinite}
+  .block-banner .bb-sub{display:block; font-weight:600; font-size:.76rem; color:#ffb3b3; margin-top:6px}
+  @keyframes blockPulse{0%,100%{box-shadow:0 0 0 3px rgba(255,107,107,.12)} 50%{box-shadow:0 0 0 5px rgba(255,107,107,.30)}}
+
+  .gcode-view{display:none; margin-top:6px}
+  .gcode-view.open{display:block}
+  textarea#gcode-text{
+    width:100%; height:200px; background:#070b10; color:#cfe3ff; border:1px solid var(--border);
+    border-radius:10px; padding:10px; font-family:Consolas,"Courier New",monospace; font-size:.78rem; resize:vertical;
+    white-space:pre; overflow:auto;
+  }
+
+  /* Tarjetas de las configuraciones guardadas por el usuario */
+  .cfg-card{
+    background:var(--panel-2); border:1px solid var(--border); border-radius:10px;
+    padding:10px 11px; margin-bottom:8px;
+  }
+  .cfg-card .cn{font-weight:700; font-size:.84rem; display:block; word-break:break-word}
+  .cfg-card .cd{font-size:.7rem; color:var(--muted); display:block; margin:3px 0 9px}
+  .cfg-empty{font-size:.76rem; color:var(--muted); line-height:1.45; padding:4px 2px}
+
+  /* ---------- Estudio 3D (overlay vendible) ---------- */
+  #view3d{position:absolute; inset:0; width:100%; height:100%; display:block; cursor:grab}
+  #view3d:active{cursor:grabbing}
+  .viewtoggle{display:flex; gap:0; border:1px solid var(--border); border-radius:9px; overflow:hidden}
+  .viewtoggle .vt{background:transparent; border:0; color:var(--muted); padding:7px 12px; font-size:.8rem; font-weight:700; cursor:pointer}
+  .viewtoggle .vt.active{background:linear-gradient(180deg,#2bd4c0,#11a394); color:#06121f}
+  #studio-brand{position:absolute; top:10px; left:12px; pointer-events:none; font-family:Consolas,monospace; line-height:1.1}
+  #studio-brand b{color:var(--accent); font-size:.92rem; font-weight:800; letter-spacing:1px; text-shadow:0 0 12px rgba(20,184,166,.5)}
+  #studio-brand span{display:block; color:var(--muted); font-size:.62rem; letter-spacing:2px}
+  /* HUD tipo cockpit */
+  #studio-hud{position:absolute; right:12px; bottom:12px; min-width:236px;
+    background:rgba(10,13,20,.85); border:1px solid rgba(20,184,166,.3); border-radius:12px;
+    padding:11px 13px; font-family:Consolas,monospace; box-shadow:inset 0 0 14px rgba(0,0,0,.5), 0 8px 24px rgba(0,0,0,.4)}
+  #studio-hud .st{font-size:.78rem; font-weight:800; letter-spacing:.5px; margin-bottom:7px}
+  #studio-hud .st.ready{color:var(--accent-2)} #studio-hud .st.run{color:var(--success)}
+  #studio-hud .st.pause{color:var(--warning)} #studio-hud .st.done{color:var(--success)} #studio-hud .st.bad{color:var(--danger)}
+  #studio-hud .xyz{font-size:1.05rem; font-weight:800; color:#dff0ff; letter-spacing:1px}
+  #studio-hud .row{display:flex; justify-content:space-between; gap:10px; font-size:.7rem; color:var(--muted); margin-top:4px}
+  #studio-hud .row b{color:var(--accent-2); font-weight:700}
+  #studio-hud .bar{height:5px; border-radius:3px; background:#1a2430; margin-top:8px; overflow:hidden}
+  #studio-hud .bar i{display:block; height:100%; width:0%; background:linear-gradient(90deg,#11a394,#63e29c); transition:width .1s linear}
+  /* controles de camara (arriba-derecha) */
+  #studio-cam{position:absolute; top:10px; right:12px; display:flex; gap:6px; align-items:center; flex-wrap:wrap; justify-content:flex-end; max-width:60%}
+  #studio-cam .cbtn{background:rgba(20,28,38,.85); border:1px solid var(--border); color:var(--text); border-radius:8px; padding:5px 9px; font-size:.72rem; cursor:pointer}
+  #studio-cam .cbtn:hover{border-color:var(--accent)}
+  #studio-cam .cbtn.on{background:linear-gradient(180deg,#2bd4c0,#11a394); color:#06121f; border-color:#2bd4c0; font-weight:700}
+  /* barra inferior: SIMULAR */
+  #studio-sim{position:absolute; left:50%; bottom:14px; transform:translateX(-50%); display:flex; flex-direction:column; align-items:center; gap:8px; pointer-events:none}
+  .sim-btn{pointer-events:auto; background:linear-gradient(180deg,#63e29c,#3fc47e); border:1px solid #63e29c; color:#062012;
+    font-weight:800; font-size:1rem; padding:13px 30px; border-radius:30px; cursor:pointer;
+    box-shadow:0 8px 26px rgba(81,216,138,.45), inset 0 1px 0 rgba(255,255,255,.3); transition:transform .1s, filter .12s}
+  .sim-btn:hover{filter:brightness(1.06); transform:translateY(-1px)}
+  .sim-btn:disabled{opacity:.4; cursor:not-allowed; filter:grayscale(.5)}
+  .sim-btn.pulse{animation:simpulse 2s ease-in-out infinite}
+  @keyframes simpulse{0%,100%{box-shadow:0 8px 26px rgba(81,216,138,.4)} 50%{box-shadow:0 8px 34px rgba(81,216,138,.7)}}
+  /* presets de forma (panel izquierdo y overlay) */
+  .preset-row{display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px}
+  .preset-btn{background:linear-gradient(180deg,#1f242a,#171b20); border:1px solid var(--border); color:var(--text);
+    border-radius:10px; padding:10px 8px; font-size:.82rem; font-weight:700; cursor:pointer; display:flex; align-items:center; gap:8px;
+    box-shadow:0 2px 6px rgba(0,0,0,.25); transition:transform .1s, border-color .12s}
+  .preset-btn:hover{border-color:var(--accent); transform:translateY(-1px)}
+  .preset-btn .ico{font-size:1.15rem; line-height:1}
+
+  /* Importar SVG */
+  .svg-field{margin-top:6px; font-size:.8rem; display:flex; align-items:center; gap:8px}
+  .svg-field input[type=number]{width:84px}
+  .svg-drop{margin-top:10px; border:1.5px dashed var(--border); border-radius:10px; padding:13px; text-align:center;
+    transition:border-color .15s, background .15s}
+  .svg-drop.drag{border-color:var(--accent); background:rgba(20,184,166,.10)}
+  .svg-drop .svg-hint{font-size:.72rem; color:var(--muted); margin-top:7px}
+
+  .svg-demos{margin-top:11px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; justify-content:center}
+  .svg-demos .lbl{font-size:.72rem; color:var(--muted); margin-right:2px}
+  .btn-demo{font-size:.74rem !important; padding:5px 10px !important; border-radius:8px !important;
+    background:rgba(20,184,166,.10); border:1px solid rgba(20,184,166,.45); color:#8be8dc; cursor:pointer;
+    transition:background .15s,transform .06s}
+  .btn-demo:hover{background:rgba(20,184,166,.22)}
+  .btn-demo:active{transform:translateY(1px)}
+
+  .hidden{display:none !important}
+
+  /* ---------- Splash de bienvenida ---------- */
+  #splash{
+    position:fixed; inset:0; z-index:100; display:flex; align-items:center; justify-content:center;
+    background:radial-gradient(900px 600px at 50% 32%, #112a27 0%, #0a0c0f 58%, #07080a 100%);
+    animation:splashIn .45s ease; cursor:pointer; user-select:none;
+  }
+  #splash.closing{animation:splashOut .45s ease forwards}
+  @keyframes splashIn{from{opacity:0} to{opacity:1}}
+  @keyframes splashOut{to{opacity:0; visibility:hidden}}
+  .splash-card{
+    display:flex; flex-direction:column; align-items:center; gap:10px; text-align:center; padding:30px 40px;
+    animation:splashRise .55s cubic-bezier(.2,.7,.2,1);
+  }
+  @keyframes splashRise{from{opacity:0; transform:translateY(16px)} to{opacity:1; transform:translateY(0)}}
+  .splash-title{font-size:2.7rem; font-weight:800; letter-spacing:8px; color:var(--text);
+    text-shadow:0 0 26px rgba(20,184,166,.30)}
+  .splash-rule{width:90px; height:3px; border-radius:3px; margin:4px 0 2px;
+    background:linear-gradient(90deg, transparent, var(--accent-2), var(--accent), transparent);
+    box-shadow:0 0 12px rgba(20,184,166,.55)}
+  .splash-sub{font-size:.95rem; color:var(--muted); letter-spacing:.5px}
+  .splash-sub b{color:var(--accent-2); font-weight:700}
+  .splash-go{margin-top:18px; padding:11px 32px; font-size:.95rem; letter-spacing:.5px}
+  .splash-hint{font-size:.66rem; color:var(--muted); opacity:.65; margin-top:10px; letter-spacing:.5px}
+
+  /* ---------- Linea de autoria (pie de la interfaz) ---------- */
+  .authorline{
+    flex:0 0 auto; text-align:center; font-size:.7rem; letter-spacing:.6px; color:var(--muted);
+    padding:5px 10px; background:#0a0c0f; border-top:1px solid var(--border);
+  }
+  .authorline b{color:var(--accent-2); font-weight:700}
+
+  /* ---------- Modo presentacion (reuniones) ---------- */
+  /* viñeta extra que enfoca la maquina; solo CSS, no toca el render */
+  #present-vignette{
+    position:absolute; inset:0; pointer-events:none; z-index:5; opacity:0; transition:opacity .55s ease;
+    background:radial-gradient(ellipse 72% 72% at 50% 47%, rgba(0,0,0,0) 54%, rgba(0,0,0,.5) 100%);
+  }
+  .presenting #present-vignette{opacity:1}
+  /* vineta de estudio (siempre en 3D, sutil): da aire de render de producto */
+  #studio-vig{ position:absolute; inset:0; pointer-events:none; z-index:2;
+    background:radial-gradient(ellipse 76% 80% at 50% 45%, rgba(0,0,0,0) 50%, rgba(0,0,0,.4) 100%); }
+  #present-exit{
+    display:none; position:absolute; top:14px; right:16px; z-index:62;
+    background:rgba(12,16,20,.78); border:1px solid var(--border); color:var(--text);
+    border-radius:9px; padding:8px 14px; font-size:.82rem; cursor:pointer; backdrop-filter:blur(4px);
+    box-shadow:0 6px 18px rgba(0,0,0,.4);
+  }
+  #present-exit:hover{border-color:var(--accent)}
+  .presenting #present-exit{display:block}
+  /* al entrar en presentacion: el visor ocupa toda la pantalla, UI auxiliar oculta */
+  body.presenting{overflow:hidden}
+  .presenting .canvas-wrap{position:fixed; inset:0; z-index:55; border-radius:0; border:0}
+  .presenting .topbar, .presenting .col, .presenting .footer, .presenting .authorline,
+  .presenting .legend, .presenting #studio-cam, .presenting #studio-sim, .presenting #studio-hud,
+  .presenting .overlay-tl, .presenting .overlay-tr{display:none !important}
+  .presenting #studio-brand{display:block; opacity:.92}
+
+  /* Scroll de las columnas en pantallas pequenas */
+  @media (max-width:1100px){
+    .main{grid-template-columns:1fr; grid-auto-rows:minmax(0,auto)}
+    .canvas-col{height:64vh}
+  }
+</style>
+</head>
+<body>
+
+<!-- ===================== SPLASH DE BIENVENIDA ===================== -->
+<div id="splash" role="dialog" aria-label="Bienvenida a BIO STUDIO">
+  <div class="splash-card">
+    <div class="splash-title">BIO STUDIO</div>
+    <div class="splash-rule"></div>
+    <div class="splash-sub">desarrollado por <b>Adrián Sanz</b></div>
+    <button class="btn primary splash-go" id="splash-go">Empezar</button>
+    <div class="splash-hint">o pulsa en cualquier sitio para entrar</div>
+  </div>
+</div>
+
+<div class="app">
+
+  <!-- ===================== BARRA SUPERIOR ===================== -->
+  <div class="topbar">
+    <div class="brand">
+      <span class="t">BIO STUDIO · Generador de gcode</span>
+      <span class="s">Coloca la placa Petri, dibuja el recorrido, ajusta la velocidad y descarga el gcode</span>
+    </div>
+
+    <div class="sep"></div>
+
+    <div class="toolgroup" id="modes">
+      <button class="btn" data-mode="select"  id="mode-select" title="Seleccionar, mover y editar">Seleccionar</button>
+      <button class="btn" data-mode="line"    id="mode-line"   title="Dibujar linea (dos clics)">Linea</button>
+      <button class="btn" data-mode="pattern" id="mode-pattern"title="Patron parametrico dentro de la placa">Patron</button>
+    </div>
+
+    <div class="sep"></div>
+
+    <div class="toolgroup">
+      <button class="btn small" id="btn-undo"   title="Deshacer (Ctrl+Z)">↶ Deshacer</button>
+      <button class="btn small danger" id="btn-delete" title="Borrar seleccion (Supr)">Borrar sel.</button>
+      <button class="btn small danger" id="btn-clear"  title="Limpiar todo">Limpiar</button>
+    </div>
+
+    <div class="sep"></div>
+
+    <label class="check"><input type="checkbox" id="chk-path" checked> Recorrido</label>
+    <button class="btn small" id="btn-anim">▶ Animar</button>
+
+    <div class="sep"></div>
+    <div class="viewtoggle" id="viewtoggle">
+      <button class="vt active" data-view="2d">▦ Plano 2D</button>
+      <button class="vt" data-view="3d">◈ Estudio 3D</button>
+    </div>
+
+    <div class="spacer"></div>
+
+    <div class="filename-wrap">
+      <span>Archivo:</span>
+      <input type="text" id="filename" maxlength="8" value="LINEAS01">
+      <span class="ext">.gcode</span>
+    </div>
+  </div>
+
+  <!-- ===================== ZONA PRINCIPAL ===================== -->
+  <div class="main">
+
+    <!-- -------- Columna izquierda: placas + parametros -------- -->
+    <div class="col">
+
+      <!-- Paleta de placas Petri -->
+      <div class="panel">
+        <h2>Placas Petri</h2>
+        <div class="note">Arrastra una placa a la cama (o haz clic para ponerla en el centro). Luego dibuja encima el recorrido.</div>
+        <div class="dish-palette">
+          <div class="dish-chip" draggable="true" data-d="60"  title="Placa Petri de 60 mm">P60<small>60 mm Ø</small></div>
+          <div class="dish-chip" draggable="true" data-d="100" title="Placa Petri de 100 mm (llena la cama)">P100<small>100 mm Ø</small></div>
+        </div>
+      </div>
+
+      <!-- Importar forma desde un SVG vectorial (offline) -->
+      <div class="panel">
+        <h2>Importar forma (SVG)</h2>
+        <div class="note">Carga un SVG vectorial (no imágenes). Se escala y centra en la placa activa.</div>
+        <div class="svg-field"><label for="svg-size">Tamaño máximo</label>
+          <input type="number" id="svg-size" value="30" min="5" max="95" step="1"><span class="ext">mm</span></div>
+        <div id="svg-drop" class="svg-drop">
+          <input type="file" id="svg-file" accept=".svg,image/svg+xml" hidden>
+          <button class="btn" id="svg-btn">⬆ Importar SVG</button>
+          <div class="svg-hint">o arrastra un archivo .svg aquí</div>
+          <div class="svg-demos">
+            <span class="lbl">Ejemplos:</span>
+            <button type="button" class="btn btn-demo" data-demo="lobulillo">Lobulillo</button>
+            <button type="button" class="btn btn-demo" data-demo="panal">Panal</button>
+            <button type="button" class="btn btn-demo" data-demo="espiral">Espiral</button>
+            <button type="button" class="btn btn-demo" data-demo="malla">Malla</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Material biologico: Biotinta a la vista; Sustrato plegado en "Avanzado" -->
+      <div class="panel">
+        <h2>Biotinta</h2>
+        <div class="field">
+          <label>Biotinta</label>
+          <select id="mat-bioink">
+            <option value="gen">Genérica</option>
+            <option value="algi">Hidrogel A</option>
+            <option value="gelma">Hidrogel B</option>
+            <option value="col">Hidrogel C</option>
+            <option value="plur">Hidrogel D</option>
+          </select>
+        </div>
+        <div class="note" id="mat-note">El material define el color del depósito (2D) y del medio. En el Estudio 3D, cada biotinta toma su tono fluorescente automáticamente.</div>
+        <details class="adv">
+          <summary>Avanzado</summary>
+          <div class="adv-body">
+            <div class="field">
+              <label>Sustrato de la placa</label>
+              <select id="mat-substrate">
+                <option value="petri">Petri (medio rojo)</option>
+                <option value="phenol">Medio fenol (rojo intenso)</option>
+                <option value="blue">Medio limpio (azul)</option>
+                <option value="agar">Agar</option>
+                <option value="glass">Vidrio</option>
+                <option value="colg">Colágeno</option>
+              </select>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <!-- Modulo optico de fotopolimerizacion: activar/desactivar + resultados -->
+      <div class="panel">
+        <h2>Módulo óptico</h2>
+        <label class="check"><input type="checkbox" id="chk-optic"> Activar fotopolimerización</label>
+        <div class="note">Apagado: impresión normal de una sola capa, como siempre. Encendido: curado continuo con LED y apilado de capas en Z.</div>
+
+        <div id="optic-panel" class="hidden">
+          <h3>Curado / Fotopolimerización</h3>
+          <div class="speedbox" id="op-calc" style="margin-top:10px; padding:11px">
+            <div style="display:flex; justify-content:space-between; align-items:baseline; font-size:.84rem"><span>Tiempo de curado por punto</span><b id="op-tcure" style="color:var(--accent-2); font-size:1.05rem; font-variant-numeric:tabular-nums">—</b></div>
+            <div style="display:flex; justify-content:space-between; align-items:baseline; font-size:.84rem; margin-top:7px"><span>Velocidad de curado</span><b id="op-vcure" style="color:var(--accent-2); font-size:1.05rem; font-variant-numeric:tabular-nums">—</b></div>
+          </div>
+          <details class="adv">
+            <summary>Ajustar parámetros</summary>
+            <div class="adv-body">
+              <div class="row2">
+                <div class="field"><label>Irradiancia <span class="val">mW/cm²</span></label><input type="number" id="op-irr" min="1" max="5000" step="1" value="184"></div>
+                <div class="field"><label>Dosis objetivo <span class="val">mJ/cm²</span></label><input type="number" id="op-dose" min="1" max="50000" step="1" value="300"></div>
+              </div>
+              <div class="row2">
+                <div class="field"><label>Longitud de onda <span class="val">nm</span></label><input type="number" id="op-wl" min="200" max="1000" step="1" value="430"></div>
+                <div class="field"><label>Diámetro del spot <span class="val">mm</span></label><input type="number" id="op-spot" min="0.1" max="50" step="0.1" value="5"></div>
+              </div>
+              <div class="row2">
+                <div class="field"><label>Número de capas</label><input type="number" id="op-layers" min="1" max="50" step="1" value="3"></div>
+                <div class="field"><label>Altura de capa <span class="val">mm</span></label><input type="number" id="op-layerh" min="0.01" max="5" step="0.01" value="0.2"></div>
+              </div>
+            </div>
+          </details>
+          <div class="note">Curado <b>continuo</b>: la deposición avanza a la velocidad de curado (t = Dosis ÷ Irradiancia; v = Ø spot ÷ t). El LED se enciende/apaga por capa. Longitud de onda solo informativa.</div>
+        </div>
+      </div>
+
+      <!-- Velocidad: indicador + slider a la vista; calibracion/recorrido en "Avanzado" -->
+      <div class="panel">
+        <h2>Velocidad</h2>
+        <div class="speedbox">
+          <div class="big" id="sp-speed-big">1.0 <small>mm/s · F60</small></div>
+          <input type="range" id="sp-speed" min="0.5" max="50" step="0.5" value="1" style="margin-top:8px">
+          <div class="speedmarks">
+            <span id="mk-slow">Lento</span><span id="mk-med">Medio</span><span id="mk-fast">Rapido</span>
+          </div>
+          <div class="speed-btns">
+            <button class="btn small" id="sp-slower">– Mas despacio</button>
+            <button class="btn small" id="sp-faster">Mas rapido +</button>
+          </div>
+          <div class="note" id="speed-note">Ajusta segun el caudal del dosificador. Sin minimo: puedes ir tan lento como necesites.</div>
+        </div>
+
+        <details class="adv">
+          <summary>Avanzado</summary>
+          <div class="adv-body">
+            <h3>Alturas Z (calibracion)</h3>
+            <div class="row2">
+              <div class="field">
+                <label>Z de deposito <span class="val"><span id="sp-zdep-val">14</span> mm</span></label>
+                <input type="number" id="sp-zdep" min="0" max="60" step="0.5" value="14">
+              </div>
+              <div class="field">
+                <label>Z de elevacion <span class="val"><span id="sp-zlift-val">40</span> mm</span></label>
+                <input type="number" id="sp-zlift" min="1" max="80" step="1" value="40">
+              </div>
+            </div>
+            <div class="note">Z de deposito = altura a la que la punta toca la placa. Z de elevacion = altura a la que sube para moverse sin tocar.</div>
+
+            <h3>Recorrido</h3>
+            <div class="field">
+              <label>Pasadas por linea <span class="val" id="sp-passes-val">1</span></label>
+              <input type="range" id="sp-passes" min="1" max="10" step="1" value="1">
+              <div class="note">1 = ida · 2 = ida+vuelta · N = alterna direccion N veces</div>
+            </div>
+            <div class="row2">
+              <div class="field">
+                <label>Pausa arranque <span class="val"><span id="sp-startpause-val">5</span> s</span></label>
+                <input type="number" id="sp-startpause" min="0" max="60" step="0.5" value="5">
+              </div>
+              <div class="field">
+                <label>Pausa parada <span class="val"><span id="sp-stoppause-val">2</span> s</span></label>
+                <input type="number" id="sp-stoppause" min="0" max="60" step="0.5" value="2">
+              </div>
+            </div>
+            <div class="note">Pausas para arrancar / parar el dosificador (G4).</div>
+          </div>
+        </details>
+      </div>
+
+      <!-- Formas rapidas (PLEGADO en "Avanzado", cerrado por defecto) -->
+      <div class="panel">
+        <details class="adv" style="margin-top:0; border-top:none; padding-top:0">
+          <summary>Formas rápidas</summary>
+          <div class="adv-body">
+            <div class="note">Un clic: coloca placa si hace falta, genera el patrón y lo muestra en 3D.</div>
+            <div class="preset-row">
+              <button class="preset-btn" data-preset="square" title="Relleno de líneas paralelas"><span class="ico">▦</span> Cuadrado</button>
+              <button class="preset-btn" data-preset="circle" title="Anillos concéntricos"><span class="ico">◎</span> Círculo</button>
+              <button class="preset-btn" data-preset="mesh"   title="Rejilla cruzada"><span class="ico">▩</span> Malla</button>
+              <button class="preset-btn" data-preset="zigzag" title="Serpentina de un trazo"><span class="ico">⩙</span> Zigzag</button>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <!-- Editor de la seleccion -->
+      <div class="panel" id="sel-panel">
+        <h2>Seleccion</h2>
+        <div id="sel-none" class="note">Nada seleccionado. Arrastra una placa a la cama, o usa <b>Seleccionar</b> y haz clic en una placa o un trazo.</div>
+
+        <div id="sel-dish" class="hidden">
+          <h3>Placa Petri</h3>
+          <div id="di-info" class="note"></div>
+          <div class="row2">
+            <div class="field"><label>Centro X (mm)</label><input type="number" id="di-x" step="1" min="0" max="100"></div>
+            <div class="field"><label>Centro Y (mm)</label><input type="number" id="di-y" step="1" min="0" max="100"></div>
+          </div>
+          <button class="btn small danger" id="di-del" style="margin-top:8px">Borrar placa</button>
+        </div>
+
+        <div id="sel-stroke" class="hidden">
+          <h3>Trazo</h3>
+          <div id="st-info" class="note"></div>
+          <div id="st-2pt">
+            <div class="row2">
+              <div class="field"><label>X inicio</label><input type="number" id="st-x0" step="0.5" min="1" max="99"></div>
+              <div class="field"><label>Y inicio</label><input type="number" id="st-y0" step="0.5" min="1" max="99"></div>
+            </div>
+            <div class="row2">
+              <div class="field"><label>X fin</label><input type="number" id="st-x1" step="0.5" min="1" max="99"></div>
+              <div class="field"><label>Y fin</label><input type="number" id="st-y1" step="0.5" min="1" max="99"></div>
+            </div>
+          </div>
+          <button class="btn small" id="st-reverse" style="margin-top:6px">⇄ Invertir sentido</button>
+        </div>
+      </div>
+
+      <!-- Panel de patron (solo visible en modo patron) -->
+      <div class="panel hidden" id="pattern-panel">
+        <h2>Patron parametrico</h2>
+        <div class="field">
+          <label>Tipo</label>
+          <select id="pat-type">
+            <option value="parallel">Lineas paralelas</option>
+            <option value="zigzag">Zigzag (serpentina, 1 trazo)</option>
+            <option value="grid">Rejilla (cruzada)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Orientacion</label>
+          <select id="pat-orient">
+            <option value="v">Lineas verticales (a lo largo de Y)</option>
+            <option value="h">Lineas horizontales (a lo largo de X)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Numero de lineas <span class="val" id="pat-count-val">3</span></label>
+          <input type="range" id="pat-count" min="1" max="30" step="1" value="3">
+        </div>
+        <div class="field">
+          <label>Margen al borde de la placa <span class="val" id="pat-inset-val">3 mm</span></label>
+          <input type="range" id="pat-inset" min="0" max="20" step="0.5" value="3">
+        </div>
+        <div class="note" id="pat-target"></div>
+        <button class="btn primary" id="btn-pattern-apply" style="width:100%; margin-top:10px">Aplicar patron</button>
+        <div class="note">Se genera DENTRO de la placa seleccionada (recortado al circulo). Vista previa en amarillo.</div>
+      </div>
+    </div>
+
+    <!-- -------- Columna central: canvas -------- -->
+    <div class="canvas-col">
+      <div class="canvas-wrap" id="canvas-wrap">
+        <canvas id="bed"></canvas>
+        <canvas id="view3d" class="hidden"></canvas>
+        <div id="studio-vig" class="hidden"></div>
+        <div class="overlay-tl" id="hint">Modo: Seleccionar</div>
+        <div class="overlay-tr" id="coord-readout">X — · Y —</div>
+        <!-- overlays del Estudio 3D -->
+        <div id="studio-brand" class="hidden"><b>BIO STUDIO</b><span>3D PREVIEW</span></div>
+        <div id="studio-cam" class="hidden">
+          <button class="cbtn" id="cam-top">⤓ Superior</button>
+          <button class="cbtn on" id="cam-iso">◆ Vista 3/4</button>
+          <button class="cbtn on" id="cam-rot">Girar</button>
+          <details class="cam-more"><summary class="cbtn">Opciones ▾</summary>
+            <div class="cam-more-pop">
+              <button class="cbtn on" id="cam-shadows">Sombras</button>
+              <button class="cbtn on" id="cam-grid">Rejilla</button>
+            </div>
+          </details>
+          <button class="cbtn" id="cam-present">▣ Presentación</button>
+        </div>
+        <div id="present-vignette"></div>
+        <button id="present-exit">✕ Salir de presentación</button>
+        <div id="studio-sim" class="hidden">
+          <input type="range" id="sim-speed" min="0.2" max="3" step="0.2" value="1" style="width:160px; accent-color:#63e29c" title="Velocidad de la simulacion (izquierda = mas lento)">
+          <button class="sim-btn pulse" id="sim-btn">▶ SIMULAR IMPRESIÓN</button>
+        </div>
+        <div id="studio-hud" class="hidden">
+          <div class="st ready" id="hud-state">LISTO</div>
+          <div class="xyz" id="hud-xyz">X 50.0 · Y 50.0 · Z 40.0</div>
+          <div class="row"><span id="hud-op">En espera</span><b id="hud-speed">1.0 mm/s</b></div>
+          <div class="row"><span>Material ≈ <b id="hud-vol">0 µL</b></span><b id="hud-time">0:00 / 0:00</b></div>
+          <div class="bar"><i id="hud-bar"></i></div>
+        </div>
+      </div>
+      <div class="legend">
+        <span><i class="dep"></i>Deposicion (sobre placa)</span>
+        <span><i class="op"></i>Deposicion (fuera de placa)</span>
+        <span><i class="tr"></i>Travel (dosificador OFF, en alto)</span>
+        <span><i class="bad"></i>Fuera del bed</span>
+        <span style="color:var(--muted)">· Alt = sin iman · Supr = borrar</span>
+      </div>
+    </div>
+
+    <!-- -------- Columna derecha: configuraciones guardadas (OCULTA, sin borrar codigo/logica) -------- -->
+    <div class="col" style="display:none">
+      <div class="panel">
+        <h2>Mis configuraciones</h2>
+        <div class="field">
+          <label>Guardar la actual como</label>
+          <input type="text" id="cfg-name" placeholder="nombre..." maxlength="40">
+        </div>
+        <button class="btn primary small" id="btn-save-cfg" style="width:100%">Guardar configuracion actual</button>
+        <h3>Guardadas</h3>
+        <div id="cfg-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== PIE / SALIDA ===================== -->
+  <div class="footer">
+    <div class="outrow">
+      <button class="btn-generate" id="btn-generate">⬇ GENERAR Y DESCARGAR GCODE</button>
+      <div class="summary" id="summary">—</div>
+      <div class="spacer" style="flex:1"></div>
+      <button class="btn small" id="btn-viewgcode">Ver gcode</button>
+      <button class="btn small" id="btn-autotest">Validar gcode actual</button>
+    </div>
+    <div class="block-banner hidden" id="gcode-block" role="alert"></div>
+    <div class="warnings" id="warnings"></div>
+    <div class="gcode-view" id="gcode-view">
+      <textarea id="gcode-text" readonly spellcheck="false"></textarea>
+    </div>
+  </div>
+
+  <!-- Linea de autoria discreta -->
+  <div class="authorline">BIO STUDIO · <b>Adrián Sanz</b> · 2026</div>
+
+</div>
+
+<!-- three.js LOCAL (UMD, sin modulos): funciona por doble clic file:// sin servidor -->
+<script src="three/three.min.js"></script>
+<script src="three/OrbitControls.js"></script>
+<script src="three/Reflector.js"></script>
+<!-- post-proceso (brillo bloom + profundidad de campo). ORDEN: shaders -> EffectComposer
+     (define la clase base Pass) -> pases que la extienden. -->
+<script src="three/CopyShader.js"></script>
+<script src="three/LuminosityHighPassShader.js"></script>
+<script src="three/GammaCorrectionShader.js"></script>
+<script src="three/FXAAShader.js"></script>
+<script src="three/BokehShader.js"></script>
+<script src="three/SimplexNoise.js"></script>
+<script src="three/SSAOShader.js"></script>
+<script src="three/EffectComposer.js"></script>
+<script src="three/ShaderPass.js"></script>
+<script src="three/MaskPass.js"></script>
+<script src="three/RenderPass.js"></script>
+<script src="three/UnrealBloomPass.js"></script>
+<script src="three/BokehPass.js"></script>
+<script src="three/SSAOPass.js"></script>
+<script>
+'use strict';
+/* ============================================================================
+   SECCION 1 — Constantes y estado global
+   ============================================================================ */
+
+const BED = 100;          // mm: el bed util es 100 x 100 mm (verificado en el perfil oficial)
+const GRID = 5;           // mm: cuadricula menor
+const TRAVEL_F = 1800;    // mm/min: avance XY en vacio (30 mm/s; el maximo real es 500)
+const LOWER_F  = 600;     // mm/min: avance de TODO movimiento de Z (10 mm/s = maximo Z real)
+
+// ---- limites de seguridad del motor ---------------------------------------
+// CRITICO: el cabezal NO debe forzarse contra el tope mecanico. El bed es
+// 0-100 mm, pero reservamos 1 mm de margen en X/Y. NINGUNA coordenada emitida
+// puede salir de estos rangos. Z hasta 100 mm (altura real de la maquina).
+const SAFE   = 1;          // mm: margen de seguridad respecto al borde del bed
+const XY_MIN = SAFE;       // 1  mm
+const XY_MAX = BED - SAFE; // 99 mm
+const Z_MIN  = 0;          // mm
+const Z_MAX  = 100;        // mm (altura util de la maquina)
+
+// Tamanos de placa Petri disponibles (diametro exterior en mm)
+const DISH_SIZES = [60, 100];
+
+// Estado de la aplicacion. Las placas y trazos se guardan en mm reales del bed.
+// Una placa Petri es {id, cx, cy, d}: centro (mm) + diametro (mm).
+// Un "trazo" (stroke) es una polilinea de >=2 puntos; una recta = 2 puntos.
+const state = {
+  dishes: [],   // [{id, cx, cy, d}]
+  strokes: [],  // [{id, pts:[{x,y},...]}]
+  params: {
+    speed: 1,            // mm/s   (F = speed*60). Tu flujo real usa 1 mm/s.
+    zDeposit: 14,        // mm absolutos: altura a la que la punta toca la placa
+    zLift: 40,           // mm absolutos: altura de elevacion para moverse
+    passes: 1,           // pasadas por linea
+    startPause: 5,       // s pausa para arrancar el dosificador
+    stopPause: 2,        // s pausa para parar el dosificador
+    bioink: 'gen',       // biotinta seleccionada (color del deposito + color fluor 3D asociado)
+    substrate: 'petri',  // sustrato de la placa (tinte del medio)
+    // --- MODULO OPTICO de fotopolimerizacion. optic=false => TODO igual que ahora ---
+    optic: false,        // ON/OFF del modulo optico (apagado = comportamiento original exacto)
+    irradiance: 184,     // mW/cm2
+    dose: 300,           // mJ/cm2 (dosis objetivo)
+    wavelength: 430,     // nm (informativo)
+    spotDiam: 5,         // mm (diametro del spot del LED)
+    layers: 3,           // numero de capas (apilado en Z)
+    layerH: 0.2,         // mm (altura de capa)
+  },
+  mode: 'select',        // select | line | point | pattern
+  view: '2d',            // 2d | 3d  (Estudio 3D)
+  filename: 'LINEAS01',
+  showPath: true,
+};
+
+let nextId = 1;
+const uid = () => 'o' + (nextId++);
+
+// ---- utilidades numericas / geometria -------------------------------------
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+const round2 = (v) => Math.round(v*100)/100;
+const dist = (a,b) => Math.hypot(a.x-b.x, a.y-b.y);
+
+// Clamp de un punto al area segura [XY_MIN,XY_MAX] en X e Y (mm)
+const clampXY = (p) => ({ x: clamp(p.x, XY_MIN, XY_MAX), y: clamp(p.y, XY_MIN, XY_MAX) });
+// True si un punto cae fuera del area segura (epsilon para errores de coma flotante)
+const EPS = 1e-6;
+const outOfSafe = (pt) =>
+  pt.x < XY_MIN - EPS || pt.x > XY_MAX + EPS ||
+  pt.y < XY_MIN - EPS || pt.y > XY_MAX + EPS;
+
+// ---- geometria de placas (circulos) ---------------------------------------
+const pointInDish = (p, s) => Math.hypot(p.x - s.cx, p.y - s.cy) <= s.d/2 + EPS;
+const isOverDish  = (x,y) => state.dishes.some(s => pointInDish({x,y}, s));
+// Centro valido para que la placa quede entera dentro del bed fisico [0,100]
+const clampDishCenter = (cx, cy, d) => ({
+  cx: clamp(cx, d/2, BED - d/2),
+  cy: clamp(cy, d/2, BED - d/2),
+});
+
+// Distancia de un punto al segmento ab (en mm). Para hit-testing de trazos.
+function distToSeg(p, a, b){
+  const dx=b.x-a.x, dy=b.y-a.y;
+  const len2 = dx*dx+dy*dy;
+  if(len2===0) return dist(p,a);
+  let t = ((p.x-a.x)*dx + (p.y-a.y)*dy)/len2;
+  t = clamp(t,0,1);
+  return Math.hypot(p.x-(a.x+t*dx), p.y-(a.y+t*dy));
+}
+function distToStroke(p, s){
+  let d = Infinity;
+  for(let i=0;i<s.pts.length-1;i++) d = Math.min(d, distToSeg(p, s.pts[i], s.pts[i+1]));
+  return d;
+}
+
+/* ============================================================================
+   SECCION 2 — Motor de toolpath y generacion de gcode
+   ----------------------------------------------------------------------------
+   buildOperations() es la FUENTE UNICA de verdad: produce la lista ordenada de
+   operaciones. De ahi salen TANTO el gcode como la visualizacion y la animacion.
+
+   Modelo: home -> elevar a Z_lift -> por cada
+   trazo {ir al inicio en alto, bajar a Z_deposito, pausa arrancar dosificador,
+   trazar, pausa parar dosificador, elevar} -> aparcar -> M84. Sin extrusion, sin
+   calor, sin ventilador. Entre trazos NO hace falta rodear nada: se viaja en
+   alto (Z_lift), muy por encima de la placa.
+   ============================================================================ */
+
+function buildOperations(){
+  const p = state.params;
+  const zDep = round2(p.zDeposit), zLift = round2(p.zLift);
+  const traceF = Math.max(1, Math.round(p.speed * 60));
+  // --- MODULO OPTICO: curado continuo + apilado de capas (solo si p.optic). OFF => igual que antes ---
+  const optic   = !!p.optic;
+  const nLayers = optic ? Math.max(1, Math.round(+p.layers||1)) : 1;   // OFF => 1 capa
+  const lh      = optic ? (+p.layerH||0) : 0;                          // altura de capa (mm)
+  const cureF   = optic ? opticTimes().feed : traceF;                  // feedrate de deposicion (curado vs impresion)
+  const ops = [];
+  let depMM = 0, travMM = 0, zMM = 0, dwellS = 0;
+  let cur = { x:0, y:0, z:0 };
+
+  const moveTo = (x,y,z,f,kind,c) => {
+    const from = { x:cur.x, y:cur.y, z:cur.z };
+    ops.push({ t:'move', x, y, z, f, kind, c });
+    const Lxy = Math.hypot(x-from.x, y-from.y);
+    if(kind === 'deposit') depMM += Lxy; else travMM += Lxy;
+    zMM += Math.abs(z - from.z);
+    cur = { x, y, z };
+  };
+  const dwell = (sec, c) => { ops.push({ t:'dwell', ms: Math.round(sec*1000), c }); dwellS += sec; };
+
+  // ---- cabecera (SIEMPRE) ----
+  ops.push({ t:'cmd', g:'G21' });        // unidades en mm
+  ops.push({ t:'cmd', g:'G90' });        // coordenadas absolutas
+  ops.push({ t:'cmd', g:'G28 X0 Y0' });  // home XY
+  ops.push({ t:'cmd', g:'G28 Z0' });     // home Z
+  ops.push({ t:'comment', c:`${state.filename}.gcode  -  generado por BIO STUDIO` });
+  ops.push({ t:'comment', c:`Z deposito=${zDep}mm  Z elevacion=${zLift}mm  vel=${p.speed}mm/s (F${traceF})  pasadas=${p.passes}` });
+  if(optic){ const ot=opticTimes(); ops.push({ t:'comment', c:`MODULO OPTICO ON: curado LED ${p.wavelength}nm continuo  dosis=${p.dose}mJ/cm2  irrad=${p.irradiance}mW/cm2  t_curado=${ot.t.toFixed(2)}s/punto  v_curado=${ot.v.toFixed(2)}mm/s (F${cureF})  capas=${nLayers} x ${lh}mm` }); }
+  moveTo(0, 0, zLift, LOWER_F, 'lift', 'elevar Z tras el home');
+
+  const strokes = state.strokes.filter(s => s.pts.length >= 2);
+
+  // Apilado en Z: repite el diseno en cada capa subiendo Z (Z_capa = zDep + n*lh).
+  // Modo optico: LED ON al iniciar la capa, OFF al terminarla; deposito al FEEDRATE DE CURADO,
+  // SIN pausas G4 de curado (continuo) pero MANTENIENDO las de dosificador. Sin optico: 1 capa en zDep,
+  // a feedrate de impresion, sin LED -> IDENTICO a antes.
+  for(let layer=0; layer<nLayers; layer++){
+    const zL = round2(zDep + layer*lh);   // Z de esta capa (capa 0 = zDep)
+    if(optic){
+      ops.push({ t:'comment', c:`=== CAPA ${layer+1}/${nLayers}  Z=${zL}mm ===` });
+      ops.push({ t:'comment', c:`LED ON ${p.wavelength}nm  (curado continuo, F${cureF})` });
+      ops.push({ t:'cmd', g:'M3' });   // LED/curado ON (marcador para la electronica; NO es calor)
+    }
+    strokes.forEach((s, si) => {
+      ops.push({ t:'comment', c:`--- linea ${si+1} de ${strokes.length}${optic?` (capa ${layer+1})`:''} ---` });
+      const start = s.pts[0];
+
+      // 1) ir al inicio EN ALTO y bajar a la Z de la capa
+      moveTo(start.x, start.y, zLift, TRAVEL_F, 'travel', 'ir al inicio (en alto)');
+      moveTo(start.x, start.y, zL,    LOWER_F,  'lower', 'bajar a la placa');
+
+      // 2) pausa para ARRANCAR el dosificador (se mantiene tambien en modo optico)
+      dwell(p.startPause, 'pausa: arrancar dosificador');
+
+      // 3) pasadas (alternando sentido). En modo optico, deposito al FEEDRATE DE CURADO.
+      const fwd = s.pts, rev = s.pts.slice().reverse();
+      for(let pass=0; pass<p.passes; pass++){
+        const seq = (pass % 2 === 0) ? fwd : rev;
+        for(let k=1; k<seq.length; k++){
+          moveTo(seq[k].x, seq[k].y, zL, cureF, 'deposit', k===1 ? `pasada ${pass+1}/${p.passes}` : null);
+        }
+      }
+
+      // 4) pausa para PARAR el dosificador y elevar
+      dwell(p.stopPause, 'pausa: parar dosificador');
+      moveTo(cur.x, cur.y, zLift, LOWER_F, 'lift', 'elevar antes de moverse');
+    });
+    if(optic){
+      ops.push({ t:'comment', c:`LED OFF  (fin capa ${layer+1}/${nLayers})` });
+      ops.push({ t:'cmd', g:'M5' });   // LED/curado OFF
+    }
+  }
+
+  // ---- pie ----
+  ops.push({ t:'comment', c:'--- fin ---' });
+  moveTo(XY_MIN, 50, zLift, TRAVEL_F, 'travel', 'aparcar a un lado');  // X=1: dentro del margen seguro
+  ops.push({ t:'cmd', g:'M84' });   // apagar motores
+
+  return { ops, depMM, travMM, zMM, dwellS, traceF, zDep, zLift,
+           optic, nLayers, layerH:lh, cureF, topZ: round2(zDep + (nLayers-1)*lh) };
+}
+
+// Convierte la lista de operaciones en texto gcode ASCII (fin de linea \n).
+// Solo manda Z cuando cambia (gcode mas limpio).
+function opsToGcode(ops){
+  const out = [];
+  const fmt = (n) => (Math.round(n*100)/100).toFixed(2);
+  let px=0, py=0, pz=0, first=true;
+  for(const op of ops){
+    if(op.t === 'cmd'){ out.push(op.g); }
+    else if(op.t === 'comment'){ out.push('; ' + op.c); }
+    else if(op.t === 'dwell'){ out.push(`G4 P${op.ms}` + (op.c ? ` ; ${op.c}` : '')); }
+    else if(op.t === 'move'){
+      const xyChanged = first || (op.x !== px || op.y !== py);
+      const zChanged  = first || (op.z !== pz);
+      if(!xyChanged && !zChanged) continue; // movimiento nulo
+      const parts = ['G1'];
+      if(op.x !== px || op.y !== py){ parts.push('X'+fmt(op.x)); parts.push('Y'+fmt(op.y)); }
+      if(op.z !== pz || first){ parts.push('Z'+fmt(op.z)); }
+      parts.push('F'+Math.round(op.f));
+      out.push(parts.join(' ') + (op.c ? ` ; ${op.c}` : ''));
+      px=op.x; py=op.y; pz=op.z; first=false;
+    }
+  }
+  return out.join('\n') + '\n';
+}
+
+// Resumen y avisos para el panel inferior.
+function analyze(built){
+  const p = state.params;
+  const strokes = state.strokes.filter(s => s.pts.length >= 2);
+  const depSpeed = p.optic ? Math.max(0.01, opticTimes().v) : Math.max(0.01, p.speed);  // optico: deposito a v_curado
+  const depT  = built.depMM  / depSpeed;
+  const travT = built.travMM / (TRAVEL_F/60);
+  const zT    = built.zMM    / (LOWER_F/60);
+  const totalT = depT + travT + zT + built.dwellS;
+
+  const warns = [];
+  // fuera del area segura (trazos) -> BLOQUEA la descarga
+  let anyOff = false;
+  strokes.forEach((s) => s.pts.forEach(pt => { if(outOfSafe(pt)) anyOff = true; }));
+  if(anyOff) warns.push({lvl:'error', msg:`Hay trazos con coordenadas fuera del area segura [${XY_MIN}-${XY_MAX} mm]. Se marcan en rojo. La descarga quedara BLOQUEADA.`});
+  // Z fuera de rango de la maquina
+  if(built.zDep < Z_MIN || built.zDep > Z_MAX) warns.push({lvl:'error', msg:`Z de deposito = ${built.zDep} mm, fuera de rango [${Z_MIN}-${Z_MAX} mm].`});
+  if(built.zLift < Z_MIN || built.zLift > Z_MAX) warns.push({lvl:'error', msg:`Z de elevacion = ${built.zLift} mm, fuera de rango [${Z_MIN}-${Z_MAX} mm].`});
+  if(built.zLift <= built.zDep) warns.push({lvl:'warning', msg:`La Z de elevacion (${built.zLift}) deberia ser MAYOR que la de deposito (${built.zDep}); si no, no despega de la placa al moverse.`});
+  // modulo optico: la capa mas alta del apilado debe caer dentro del rango Z y por debajo del lift
+  if(p.optic){
+    if(built.topZ > Z_MAX) warns.push({lvl:'error', msg:`Con ${built.nLayers} capas la Z superior llega a ${built.topZ} mm, fuera de rango [${Z_MIN}-${Z_MAX} mm]. La descarga quedara BLOQUEADA.`});
+    if(built.zLift <= built.topZ) warns.push({lvl:'warning', msg:`La Z de elevacion (${built.zLift}) no supera la capa mas alta del apilado (${built.topZ}); sube la Z de elevacion para despegar.`});
+  }
+  // trazos fuera de toda placa (aviso suave)
+  if(state.dishes.length){
+    let outDish = false;
+    strokes.forEach(s => s.pts.forEach(pt => { if(!isOverDish(pt.x, pt.y)) outDish = true; }));
+    if(outDish) warns.push({lvl:'warning', msg:'Hay trazos que caen FUERA de la placa. Se depositaria sobre la cama, no sobre la placa.'});
+  }
+  if(strokes.length === 0) warns.push({lvl:'warning', msg:'No hay ninguna linea que imprimir. Coloca una placa y dibuja un trazo, o carga una configuracion guardada.'});
+  if(!/^[A-Z0-9]{1,8}$/.test(state.filename)) warns.push({lvl:'warning', msg:'El nombre solo debe tener letras A–Z y numeros, sin espacios ni acentos, max. 8 caracteres (formato 8.3 de la TF).'});
+
+  return { strokes: strokes.length, depMM: built.depMM, totalT, warns, offBed: anyOff };
+}
+
+/* ============================================================================
+   SECCION 3 — Canvas: coordenadas y dibujo
+   ============================================================================ */
+
+const COL = {
+  grid:'#1c2733', gridMaj:'#2a3947', bedBorder:'#3a4a5c', axis:'#7a8799',
+  dishFill:'rgba(20,184,166,0.08)', dishStroke:'#2f6f68', dishSel:'#14b8a6',
+  deposit:'#51d88a', offporta:'#ffcc66', travel:'#6b7787', danger:'#ff6b6b',
+  accent:'#14b8a6', marker:'#4fd1c5', preview:'#ffcc66',
+};
+
+// ---- biblioteca de materiales (biotintas + sustratos) ----------------------
+// Cada biotinta tiene color (deposito) y un RGB para el render 3D. Generico.
+// Cada biotinta lleva su color FLUORESCENTE asociado (glow) para el Estudio 3D: al elegir
+// el material, el gel toma ese tono neon automaticamente (sin control de color en pantalla).
+const BIOINKS = {
+  gen:   { name:'Genérica',        hex:'#51d88a', rgb:[81,216,138],  glow:'#39FF14' },  
+  algi:  { name:'Hidrogel A',        hex:'#38d6c8', rgb:[56,214,200],  glow:'#00E5FF' },  
+  gelma: { name:'Hidrogel B',           hex:'#e8c66a', rgb:[232,198,106], glow:'#FFC400' },  
+  col:   { name:'Hidrogel C',      hex:'#f0b0a6', rgb:[240,176,166], glow:'#FF2DA8' },  
+  plur:  { name:'Hidrogel D',  hex:'#b9a7e6', rgb:[185,167,230], glow:'#B36BFF' },  
+};
+const SUBSTRATES = {
+  petri:  { name:'Petri (medio rojo)',         rgb:[182,28,54] },  // rojo rico/saturado (antes plano)
+  phenol: { name:'Medio fenol (rojo intenso)', rgb:[206,38,84] },  // rojo-rosa fenol vibrante
+  blue:   { name:'Medio limpio (azul)',        rgb:[36,116,206] }, // azulado limpio
+  agar:   { name:'Agar',                       rgb:[120,104,52] }, // ambar mas vivo
+  glass:  { name:'Vidrio',                     rgb:[40,44,54] },
+  colg:   { name:'Colágeno',                   rgb:[120,74,74] },  // rosado mas vivo
+};
+// Intensidad FIJA del emissive del gel (comedida, look pro, sin control en pantalla).
+const BEAD_GLOW_I = 0.7;
+const bioink    = () => BIOINKS[state.params.bioink] || BIOINKS.gen;
+const substrate = () => SUBSTRATES[state.params.substrate] || SUBSTRATES.petri;
+const rgbaOf = (rgb,a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
+
+const cv  = document.getElementById('bed');
+const ctx = cv.getContext('2d');
+const view = { scale:1, ox:0, oy:0, size:0, margin:34 };
+
+const ui = {
+  pendingPts: [],      // puntos en construccion (modos linea / punto a punto)
+  hoverMm: null,
+  patternPreview: [],
+  drag: null,
+  alt: false,
+};
+let selection = null;  // {kind:'dish'|'stroke', id}
+const anim = { playing:false, segs:[], total:0, t:0, raf:null, marker:null };
+
+// --- transformaciones mm <-> pixeles (CSS px) ---
+const X = (mm) => view.ox + mm * view.scale;
+const Y = (mm) => view.oy + (BED - mm) * view.scale;   // eje Y hacia arriba
+function toMm(cssx, cssy){
+  return { x:(cssx - view.ox)/view.scale, y: BED - (cssy - view.oy)/view.scale };
+}
+
+function resizeCanvas(){
+  const rect = cv.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  cv.width  = Math.max(1, Math.round(rect.width  * dpr));
+  cv.height = Math.max(1, Math.round(rect.height * dpr));
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  const cssW = rect.width, cssH = rect.height;
+  view.size  = Math.max(40, Math.min(cssW, cssH));
+  view.scale = (view.size - view.margin*2) / BED;
+  view.ox = (cssW - view.size)/2 + view.margin;
+  view.oy = (cssH - view.size)/2 + view.margin;
+}
+
+// Para el resaltado en rojo del canvas usamos el AREA SEGURA [XY_MIN,XY_MAX].
+const offBed = (pt) => outOfSafe(pt);
+
+function lineMm(a, b){ ctx.beginPath(); ctx.moveTo(X(a.x),Y(a.y)); ctx.lineTo(X(b.x),Y(b.y)); ctx.stroke(); }
+
+// Rectangulo redondeado (para pildoras/etiquetas)
+function roundRectPath(x,y,w,h,r){
+  r = Math.min(r, w/2, h/2);
+  ctx.beginPath();
+  ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath();
+}
+
+// Arco de VIAJE (dosificador OFF, en alto): se dibuja como una curva que "sube, cruza
+// y baja", para que se vea claramente que el cabezal vuelve POR ARRIBA y no
+// arrastra sobre la placa.
+function travelArc(a, b, color, w){
+  const ax=X(a.x), ay=Y(a.y), bx=X(b.x), by=Y(b.y);
+  const mx=(ax+bx)/2, my=(ay+by)/2;
+  const d=Math.hypot(bx-ax, by-ay);
+  const lift=Math.min(46, 14 + d*0.22);   // cuanto se eleva el arco (px) en pantalla
+  ctx.save();
+  ctx.setLineDash([4,5]); ctx.strokeStyle=color; ctx.lineWidth=w; ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(ax,ay); ctx.quadraticCurveTo(mx, my-lift, bx, by); ctx.stroke();
+  ctx.restore();
+}
+
+function arrowHead(a, b, color, size=9){
+  const ang = Math.atan2(Y(b.y)-Y(a.y), X(b.x)-X(a.x));
+  const hx = X(b.x), hy = Y(b.y);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(hx, hy);
+  ctx.lineTo(hx - size*Math.cos(ang - Math.PI/7), hy - size*Math.sin(ang - Math.PI/7));
+  ctx.lineTo(hx - size*Math.cos(ang + Math.PI/7), hy - size*Math.sin(ang + Math.PI/7));
+  ctx.closePath();
+  ctx.fill();
+}
+
+// Dibuja un segmento de deposicion como un "bead" con volumen: halo suave +
+// nucleo de color (verde sobre placa, naranja fuera) + brillo central. Rojo si
+// cae en zona insegura.
+function drawDeposit(a, b){
+  if(offBed(a) || offBed(b)){
+    ctx.save(); ctx.lineCap='round'; ctx.strokeStyle = COL.danger; ctx.lineWidth = 4;
+    ctx.shadowColor = 'rgba(255,107,107,0.6)'; ctx.shadowBlur = 8; lineMm(a,b); ctx.restore(); return;
+  }
+  const L = dist(a,b), steps = Math.max(1, Math.ceil(L/2));
+  ctx.save(); ctx.lineCap='round'; ctx.lineJoin='round';
+  // halo (da sensacion de bead/gel con grosor)
+  ctx.shadowColor = 'rgba(81,216,138,0.55)'; ctx.shadowBlur = 8;
+  ctx.strokeStyle = 'rgba(81,216,138,0.28)'; ctx.lineWidth = 7; lineMm(a,b);
+  ctx.shadowBlur = 0;
+  // nucleo muestreado (dentro/fuera de placa)
+  ctx.lineWidth = 3.2;
+  for(let i=0;i<steps;i++){
+    const t0=i/steps, t1=(i+1)/steps;
+    const p0={x:a.x+(b.x-a.x)*t0, y:a.y+(b.y-a.y)*t0};
+    const p1={x:a.x+(b.x-a.x)*t1, y:a.y+(b.y-a.y)*t1};
+    const mid={x:(p0.x+p1.x)/2, y:(p0.y+p1.y)/2};
+    ctx.strokeStyle = isOverDish(mid.x, mid.y) ? bioink().hex : COL.offporta;
+    lineMm(p0,p1);
+  }
+  // brillo central fino (reflejo sobre el bead)
+  ctx.strokeStyle = 'rgba(225,255,238,0.45)'; ctx.lineWidth = 1; lineMm(a,b);
+  ctx.restore();
+}
+
+function drawGrid(){
+  const bx=X(0), by=Y(BED), bw=BED*view.scale, bh=BED*view.scale;
+  // fondo del bed: gradiente (plataforma) + vineta sutil para dar profundidad
+  const bg = ctx.createLinearGradient(bx, by, bx, by+bh);
+  bg.addColorStop(0, '#0f1620'); bg.addColorStop(1, '#080d13');
+  ctx.fillStyle = bg; ctx.fillRect(bx, by, bw, bh);
+  const vg = ctx.createRadialGradient(bx+bw/2, by+bh/2, bw*0.22, bx+bw/2, by+bh/2, bw*0.72);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.38)');
+  ctx.fillStyle = vg; ctx.fillRect(bx, by, bw, bh);
+  ctx.lineWidth = 1;
+  for(let v=0; v<=BED; v+=GRID){
+    const maj = (v % 10 === 0);
+    ctx.strokeStyle = maj ? COL.gridMaj : COL.grid;
+    ctx.beginPath(); ctx.moveTo(X(v),Y(0)); ctx.lineTo(X(v),Y(BED)); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(X(0),Y(v)); ctx.lineTo(X(BED),Y(v)); ctx.stroke();
+  }
+  ctx.strokeStyle = COL.bedBorder; ctx.lineWidth = 1.5;
+  ctx.strokeRect(X(0), Y(BED), BED*view.scale, BED*view.scale);
+  // margen de seguridad de 1 mm: linea roja fina punteada en el cuadrado [1,99].
+  ctx.save();
+  ctx.strokeStyle = COL.danger; ctx.lineWidth = 1; ctx.setLineDash([4,3]);
+  ctx.strokeRect(X(XY_MIN), Y(XY_MAX), (XY_MAX-XY_MIN)*view.scale, (XY_MAX-XY_MIN)*view.scale);
+  ctx.setLineDash([]);
+  ctx.fillStyle = 'rgba(255,107,107,.85)'; ctx.font='9px Arial';
+  ctx.textAlign='left'; ctx.textBaseline='top';
+  ctx.fillText('margen seguridad 1 mm', X(XY_MIN)+3, Y(XY_MAX)+2);
+  ctx.restore();
+  // etiquetas de ejes cada 10 mm
+  ctx.fillStyle = COL.axis; ctx.font = '10px Arial';
+  ctx.textAlign='center'; ctx.textBaseline='top';
+  for(let v=0; v<=BED; v+=10) ctx.fillText(v, X(v), Y(0)+5);
+  ctx.textAlign='right'; ctx.textBaseline='middle';
+  for(let v=0; v<=BED; v+=10) ctx.fillText(v, X(0)-6, Y(v));
+  ctx.textAlign='left'; ctx.textBaseline='top';
+  ctx.fillStyle = COL.axis; ctx.font='11px Arial';
+  ctx.fillText('X (mm) →', X(BED)-54, Y(0)+18);
+  ctx.save(); ctx.translate(X(0)-22, Y(BED)+50); ctx.rotate(-Math.PI/2);
+  ctx.fillText('Y (mm) →', 0, 0); ctx.restore();
+}
+
+// Dibuja las placas Petri como objetos con VOLUMEN (cristal + pared 3D + sombra).
+function drawDishes(){
+  state.dishes.forEach(s => {
+    const sel = selection && selection.kind==='dish' && selection.id===s.id;
+    const px = X(s.cx), py = Y(s.cy), pr = (s.d/2)*view.scale;
+    const rimW = Math.max(3, pr*0.07);
+
+    // 1) sombra proyectada: la placa parece "apoyada" sobre la cama
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.55)'; ctx.shadowBlur = 18; ctx.shadowOffsetX = 3; ctx.shadowOffsetY = 9;
+    ctx.beginPath(); ctx.arc(px,py,pr,0,Math.PI*2); ctx.fillStyle = '#0b1119'; ctx.fill();
+    ctx.restore();
+
+    // 2) suelo de la placa: gradiente radial tipo cristal (luz arriba-izquierda)
+    const fg = ctx.createRadialGradient(px-pr*0.35, py-pr*0.35, pr*0.1, px, py, pr);
+    fg.addColorStop(0, 'rgba(96,172,255,0.17)');
+    fg.addColorStop(0.7, 'rgba(60,120,190,0.07)');
+    fg.addColorStop(1, 'rgba(40,80,140,0.03)');
+    ctx.beginPath(); ctx.arc(px,py,pr-rimW*0.5,0,Math.PI*2); ctx.fillStyle = fg; ctx.fill();
+
+    // 3) pared (rim) como anillo con gradiente 3D: brillo arriba-izq, sombra abajo-der
+    const lg = ctx.createLinearGradient(px-pr, py-pr, px+pr, py+pr);
+    if(sel){ lg.addColorStop(0,'#c8efe8'); lg.addColorStop(.5,'#14b8a6'); lg.addColorStop(1,'#0e4a45'); }
+    else   { lg.addColorStop(0,'#7fd6cb'); lg.addColorStop(.5,'#2f6f68'); lg.addColorStop(1,'#143a36'); }
+    ctx.beginPath();
+    ctx.arc(px,py,pr,0,Math.PI*2,false);
+    ctx.arc(px,py,pr-rimW,0,Math.PI*2,true);
+    ctx.fillStyle = lg; ctx.fill('evenodd');
+
+    // 4) brillo especular (reflejo de cristal) en el borde superior-izquierdo
+    ctx.beginPath(); ctx.arc(px,py,pr-rimW*0.55, Math.PI*0.95, Math.PI*1.45);
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = Math.max(1.2, rimW*0.3); ctx.lineCap='round'; ctx.stroke();
+
+    // 5) anillo interior fino (limite util)
+    ctx.beginPath(); ctx.arc(px,py,Math.max(0,pr-rimW-2),0,Math.PI*2);
+    ctx.strokeStyle = 'rgba(86,227,210,0.18)'; ctx.lineWidth = 1; ctx.stroke();
+
+    // 6) etiqueta en una pildora
+    const label = `P${s.d} · ${s.d} mm Ø`;
+    ctx.font = 'bold 10px "Segoe UI",Arial'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    const tw = ctx.measureText(label).width + 14, ly = py - pr + 13;
+    ctx.fillStyle = 'rgba(8,14,22,0.72)'; roundRectPath(px-tw/2, ly-9, tw, 18, 9); ctx.fill();
+    ctx.fillStyle = sel ? '#cfe7ff' : 'rgba(165,205,248,0.95)'; ctx.fillText(label, px, ly);
+
+    // 7) seleccion: cruz central + centro
+    if(sel){
+      ctx.save();
+      ctx.strokeStyle = 'rgba(86,227,210,0.5)'; ctx.lineWidth = 1; ctx.setLineDash([3,3]);
+      ctx.beginPath(); ctx.moveTo(px-pr,py); ctx.lineTo(px+pr,py); ctx.moveTo(px,py-pr); ctx.lineTo(px,py+pr); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = COL.dishSel; ctx.beginPath(); ctx.arc(px,py,3.5,0,7); ctx.fill();
+      ctx.restore();
+    }
+  });
+}
+
+function drawStrokeGeometry(s){
+  for(let i=0;i<s.pts.length-1;i++) drawDeposit(s.pts[i], s.pts[i+1]);
+  const n=s.pts.length;
+  arrowHead(s.pts[n-2], s.pts[n-1], offBed(s.pts[n-1])?COL.danger:COL.deposit);
+}
+
+// Dibuja el recorrido COMPLETO desde la lista de operaciones (travel + deposito)
+function drawToolpath(built){
+  let from=null;
+  const offPts=[];
+  ctx.lineCap='round';
+  for(const op of built.ops){
+    if(op.t!=='move'){ continue; }
+    const to={x:op.x,y:op.y};
+    if(from){
+      if(op.kind==='deposit'){
+        drawDeposit(from, to);
+      } else if(op.kind==='travel'){
+        if(dist(from,to)>0.01){
+          // Solo el DESTINO marca peligro: el origen tras el home (0,0) es la
+          // referencia de homing, no una coordenada forzada (y el gcode no la emite).
+          const bad = outOfSafe(to);
+          // arco elevado: deja ver que el cabezal VUELVE POR ARRIBA, no arrastra.
+          travelArc(from, to, bad ? COL.danger : COL.travel, bad ? 2.5 : 1.4);
+        }
+      }
+      // 'lift' y 'lower' no cambian XY: nada que dibujar
+    }
+    if((op.kind==='deposit'||op.kind==='travel'||op.kind==='lower') && outOfSafe(to)) offPts.push(to);
+    from=to;
+  }
+  if(offPts.length){
+    ctx.save(); ctx.strokeStyle=COL.danger; ctx.lineWidth=2;
+    offPts.forEach(p=>{ ctx.beginPath(); ctx.arc(X(p.x),Y(p.y),8,0,7); ctx.stroke(); });
+    ctx.restore();
+  }
+}
+
+function drawMarkers(){
+  state.strokes.forEach(s=>{
+    if(s.pts.length<2) return;
+    const a=s.pts[0], b=s.pts[s.pts.length-1];
+    ctx.fillStyle=COL.deposit; ctx.beginPath(); ctx.arc(X(a.x),Y(a.y),4,0,7); ctx.fill();
+    ctx.fillStyle=COL.danger; ctx.fillRect(X(b.x)-3.5,Y(b.y)-3.5,7,7);
+    if(selection && selection.kind==='stroke' && selection.id===s.id){
+      ctx.fillStyle=COL.accent;
+      s.pts.forEach(p=>{ ctx.beginPath(); ctx.arc(X(p.x),Y(p.y),5,0,7); ctx.fill(); });
+    }
+  });
+}
+
+function render(){
+  if(view.scale<=0) resizeCanvas();
+  ctx.clearRect(0,0,cv.width,cv.height);
+  drawGrid();
+  drawDishes();
+
+  if(state.showPath && (state.strokes.length || ui.pendingPts.length)){
+    const built = buildOperations();
+    drawToolpath(built);
+  } else {
+    state.strokes.forEach(s=>{ if(s.pts.length>=2) drawStrokeGeometry(s); });
+  }
+  drawMarkers();
+
+  if(ui.patternPreview.length){
+    ctx.save(); ctx.setLineDash([6,4]); ctx.strokeStyle=COL.preview; ctx.lineWidth=2;
+    ui.patternPreview.forEach(s=>{ for(let i=0;i<s.pts.length-1;i++) lineMm(s.pts[i],s.pts[i+1]); });
+    ctx.restore();
+  }
+
+  if(ui.pendingPts.length){
+    ctx.save(); ctx.strokeStyle=COL.accent; ctx.lineWidth=2; ctx.setLineDash([2,3]);
+    for(let i=0;i<ui.pendingPts.length-1;i++) lineMm(ui.pendingPts[i],ui.pendingPts[i+1]);
+    if(ui.hoverMm) lineMm(ui.pendingPts[ui.pendingPts.length-1], ui.hoverMm);
+    ctx.restore();
+    ctx.fillStyle=COL.accent;
+    ui.pendingPts.forEach(p=>{ ctx.beginPath(); ctx.arc(X(p.x),Y(p.y),4,0,7); ctx.fill(); });
+  }
+
+  if(anim.marker){
+    const m=anim.marker;
+    ctx.fillStyle = m.kind==='deposit'?COL.deposit:COL.marker;
+    ctx.beginPath(); ctx.arc(X(m.x),Y(m.y),6,0,7); ctx.fill();
+    ctx.strokeStyle='#fff'; ctx.lineWidth=1.5; ctx.stroke();
+  }
+}
+
+/* ============================================================================
+   SECCION 4 — Interaccion: seleccion, historial, snapping y hit-testing
+   ============================================================================ */
+
+const $ = (id) => document.getElementById(id);
+const readout = $('coord-readout');
+
+const findDish   = (id) => state.dishes.find(s => s.id === id);
+const findStroke = (id) => state.strokes.find(s => s.id === id);
+
+function bumpIds(){
+  let mx = 0;
+  [...state.dishes, ...state.strokes].forEach(o => {
+    const n = parseInt(String(o.id).replace(/\D/g,''),10);
+    if(!isNaN(n)) mx = Math.max(mx, n);
+  });
+  nextId = mx + 1;
+}
+
+// ---- historial (deshacer) ----
+const history = [];
+const snapshot = () => JSON.stringify({ dishes:state.dishes, strokes:state.strokes, params:state.params, filename:state.filename });
+function pushHistory(){ history.push(snapshot()); if(history.length > 50) history.shift(); }
+function undo(){
+  if(!history.length) return;
+  const s = JSON.parse(history.pop());
+  state.dishes = s.dishes||[]; state.strokes = s.strokes||[]; state.params = s.params; state.filename = s.filename;
+  bumpIds(); setSelection(null); syncControls(); changed();
+}
+
+// ---- altas / bajas ----
+function addDish(d, cx, cy){
+  const c = clampDishCenter(cx, cy, d);
+  const s = { id:uid(), cx:round2(c.cx), cy:round2(c.cy), d };
+  state.dishes.push(s); return s;
+}
+function addStroke(st){ const s={id:uid(),pts:st.pts.map(p=>({x:round2(p.x),y:round2(p.y)}))}; state.strokes.push(s); return s; }
+function deleteSelection(){
+  if(!selection) return;
+  pushHistory();
+  if(selection.kind==='dish')   state.dishes  = state.dishes.filter(s=>s.id!==selection.id);
+  if(selection.kind==='stroke') state.strokes = state.strokes.filter(s=>s.id!==selection.id);
+  setSelection(null); changed();
+}
+
+// Coloca una placa (desde la paleta) y la deja seleccionada.
+function placeDish(d, cx, cy){
+  pushHistory();
+  const s = addDish(d, cx, cy);
+  setSelection({kind:'dish', id:s.id});
+  setMode('select');
+  changed();
+  flash(`Colocada placa P${d}`);
+}
+
+// ---- snapping (iman) ----
+// Imanta a la cuadricula de 1 mm y al centro de las placas. Alt = sin iman.
+// SIEMPRE clampa al area segura [XY_MIN,XY_MAX].
+function snapMm(p){
+  if(ui.alt){ const c = clampXY(p); return { x:round2(c.x), y:round2(c.y) }; }
+  const tol = 2.2;
+  let bx = Math.round(p.x), by = Math.round(p.y);
+  let candX = [], candY = [];
+  state.dishes.forEach(s => { candX.push(s.cx); candY.push(s.cy); });
+  let best = tol, vx = null; candX.forEach(c => { const dd=Math.abs(p.x-c); if(dd<best){best=dd;vx=c;} });
+  if(vx!==null) bx = vx;
+  best = tol; let vy = null; candY.forEach(c => { const dd=Math.abs(p.y-c); if(dd<best){best=dd;vy=c;} });
+  if(vy!==null) by = vy;
+  const c = clampXY({ x:bx, y:by });
+  return { x:round2(c.x), y:round2(c.y) };
+}
+
+// ---- hit-testing para el modo seleccion ----
+function hitTest(mm, cssp){
+  // 1) vertices de cualquier trazo
+  for(const s of state.strokes)
+    for(let i=0;i<s.pts.length;i++)
+      if(Math.hypot(X(s.pts[i].x)-cssp.x, Y(s.pts[i].y)-cssp.y) < 9) return {kind:'stroke-vertex', id:s.id, index:i};
+  // 2) cuerpo de un trazo
+  const tolMm = 7/view.scale;
+  for(const s of state.strokes)
+    if(s.pts.length>=2 && distToStroke(mm,s) < tolMm) return {kind:'stroke-body', id:s.id};
+  // 3) cuerpo de una placa (la de encima primero)
+  for(let i=state.dishes.length-1;i>=0;i--)
+    if(pointInDish(mm, state.dishes[i])) return {kind:'dish-body', id:state.dishes[i].id};
+  return null;
+}
+
+// ---- seleccion + panel lateral ----
+function setSelection(sel){ selection = sel; syncSelPanel(); }
+
+function syncSelPanel(){
+  const none = $('sel-none'), dish = $('sel-dish'), stroke = $('sel-stroke');
+  none.classList.add('hidden'); dish.classList.add('hidden'); stroke.classList.add('hidden');
+  if(!selection){ none.classList.remove('hidden'); return; }
+  if(selection.kind==='dish'){
+    const s = findDish(selection.id); if(!s){ none.classList.remove('hidden'); return; }
+    dish.classList.remove('hidden');
+    $('di-info').textContent = `Placa P${s.d} (${s.d} mm de diametro)`;
+    $('di-x').value = s.cx; $('di-y').value = s.cy;
+  } else {
+    const s = findStroke(selection.id); if(!s){ none.classList.remove('hidden'); return; }
+    stroke.classList.remove('hidden');
+    const two = s.pts.length===2;
+    $('st-2pt').style.display = two ? '' : 'none';
+    $('st-info').textContent = two ? `Linea recta (${dist(s.pts[0],s.pts[1]).toFixed(1)} mm)` : `Polilinea de ${s.pts.length} puntos`;
+    if(two){
+      $('st-x0').value=s.pts[0].x; $('st-y0').value=s.pts[0].y;
+      $('st-x1').value=s.pts[1].x; $('st-y1').value=s.pts[1].y;
+    }
+  }
+}
+
+/* ============================================================================
+   SECCION 4b — Eventos de raton/teclado, drag de placas y cambio de modo
+   ============================================================================ */
+
+function evtPos(e){ const r = cv.getBoundingClientRect(); return { x:e.clientX-r.left, y:e.clientY-r.top }; }
+function changed(){ if(state.view==='2d') render(); updateOutput(); syncSelPanel(); saveSession(); }
+
+function setMode(m){
+  state.mode = m; ui.pendingPts = []; ui.patternPreview = [];
+  document.querySelectorAll('#modes .btn').forEach(b => b.classList.toggle('active', b.dataset.mode===m));
+  $('pattern-panel').classList.toggle('hidden', m!=='pattern');
+  const labels = {select:'Seleccionar', line:'Linea (clic inicio, clic fin)', point:'Punto a punto (doble clic = terminar)', pattern:'Patron parametrico'};
+  $('hint').textContent = 'Modo: ' + (labels[m]||m);
+  cv.style.cursor = (m==='select') ? 'default' : 'crosshair';
+  if(m==='pattern') updatePatternPreview();
+  render();
+}
+
+// --- arrastrar placas desde la paleta a la cama (HTML5 drag & drop) ---
+document.querySelectorAll('.dish-chip').forEach(chip => {
+  const d = +chip.dataset.d;
+  chip.addEventListener('dragstart', e => {
+    chip.classList.add('dragging');
+    e.dataTransfer.setData('text/plain', String(d));
+    e.dataTransfer.effectAllowed = 'copy';
+  });
+  chip.addEventListener('dragend', () => chip.classList.remove('dragging'));
+  // clic = colocar en el centro de la cama (camino facil sin arrastrar)
+  chip.addEventListener('click', () => placeDish(d, BED/2, BED/2));
+});
+const wrap = $('canvas-wrap');
+wrap.addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect='copy'; wrap.classList.add('drop-hint'); });
+wrap.addEventListener('dragleave', () => wrap.classList.remove('drop-hint'));
+wrap.addEventListener('drop', e => {
+  e.preventDefault(); wrap.classList.remove('drop-hint');
+  const d = +e.dataTransfer.getData('text/plain'); if(!DISH_SIZES.includes(d)) return;
+  const cssp = evtPos(e), mm = toMm(cssp.x, cssp.y);
+  placeDish(d, mm.x, mm.y);
+});
+
+cv.addEventListener('pointerdown', (e) => {
+  cv.setPointerCapture(e.pointerId);
+  const cssp = evtPos(e), raw = toMm(cssp.x, cssp.y), mm = snapMm(raw);
+  if(state.mode === 'select'){
+    const hit = hitTest(raw, cssp);
+    if(!hit){ setSelection(null); ui.drag = null; render(); return; }
+    pushHistory();
+    if(hit.kind === 'dish-body'){ setSelection({kind:'dish', id:hit.id}); const s=findDish(hit.id); ui.drag={type:'move-dish', id:hit.id, dx:raw.x-s.cx, dy:raw.y-s.cy}; }
+    else if(hit.kind === 'stroke-vertex'){ setSelection({kind:'stroke', id:hit.id}); ui.drag={type:'move-vertex', id:hit.id, index:hit.index}; }
+    else if(hit.kind === 'stroke-body'){ setSelection({kind:'stroke', id:hit.id}); const s=findStroke(hit.id); ui.drag={type:'move-stroke', id:hit.id, ref:raw, orig:s.pts.map(p=>({...p}))}; }
+    render();
+  }
+  else if(state.mode === 'line'){
+    if(ui.pendingPts.length === 0){ ui.pendingPts = [mm]; }
+    else { pushHistory(); addStroke({pts:[ui.pendingPts[0], mm]}); ui.pendingPts = []; changed(); }
+    render();
+  }
+  else if(state.mode === 'point'){ ui.pendingPts.push(mm); render(); }
+});
+
+window.addEventListener('pointermove', (e) => {
+  if(view.scale<=0) return;
+  const cssp = evtPos(e), raw = toMm(cssp.x, cssp.y), mm = snapMm(raw);
+  ui.hoverMm = mm;
+  if(raw.x>=-5 && raw.x<=BED+5 && raw.y>=-5 && raw.y<=BED+5)
+    readout.textContent = `X ${raw.x.toFixed(1)} · Y ${raw.y.toFixed(1)}`;
+
+  if(ui.drag){
+    const d = ui.drag;
+    if(d.type === 'move-dish'){ const s=findDish(d.id); if(s){
+        const c = clampDishCenter(raw.x-d.dx, raw.y-d.dy, s.d);
+        s.cx=round2(c.cx); s.cy=round2(c.cy);
+      } }
+    else if(d.type === 'move-vertex'){ const s=findStroke(d.id); if(s){ s.pts[d.index]={x:mm.x,y:mm.y}; } }
+    else if(d.type === 'move-stroke'){ const s=findStroke(d.id); if(s){
+        let ddx=raw.x-d.ref.x, ddy=raw.y-d.ref.y;
+        let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+        d.orig.forEach(p=>{ minX=Math.min(minX,p.x); maxX=Math.max(maxX,p.x); minY=Math.min(minY,p.y); maxY=Math.max(maxY,p.y); });
+        ddx=clamp(ddx, XY_MIN-minX, XY_MAX-maxX);
+        ddy=clamp(ddy, XY_MIN-minY, XY_MAX-maxY);
+        s.pts=d.orig.map(p=>({x:round2(p.x+ddx), y:round2(p.y+ddy)}));
+      } }
+    render(); updateOutput(); syncSelPanel();
+    return;
+  }
+  if(ui.pendingPts.length){ render(); }   // rubber band
+});
+
+window.addEventListener('pointerup', () => {
+  if(ui.drag){ ui.drag = null; changed(); return; }
+});
+
+cv.addEventListener('dblclick', () => {
+  if(state.mode === 'point' && ui.pendingPts.length){
+    let pts = ui.pendingPts.slice();
+    if(pts.length>=2 && dist(pts[pts.length-1], pts[pts.length-2]) < 1.5) pts.pop();
+    if(pts.length >= 2){ pushHistory(); addStroke({pts}); }
+    ui.pendingPts = []; changed();
+  }
+});
+
+window.addEventListener('keydown', (e) => {
+  if(e.key === 'Alt'){ ui.alt = true; }
+  const tag = (e.target.tagName||'').toLowerCase();
+  if(tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  if(state.view === '3d') return;   // en el Estudio 3D no se edita: solo se previsualiza
+  if(e.key === 'Delete' || e.key === 'Backspace'){ deleteSelection(); e.preventDefault(); }
+  else if(e.key === 'Escape'){ ui.pendingPts = []; render(); }
+  else if(e.key === 'Enter' && state.mode === 'point' && ui.pendingPts.length >= 2){ pushHistory(); addStroke({pts:ui.pendingPts.slice()}); ui.pendingPts=[]; changed(); }
+  else if((e.ctrlKey||e.metaKey) && e.key.toLowerCase() === 'z'){ undo(); e.preventDefault(); }
+});
+window.addEventListener('keyup', (e) => { if(e.key === 'Alt') ui.alt = false; });
+
+/* ============================================================================
+   SECCION 5a — Controles de parametros, editor de seleccion y patron
+   ============================================================================ */
+
+function speedLabel(){
+  const v = state.params.speed, f = Math.round(v*60);
+  $('sp-speed-big').innerHTML = `${v.toFixed(1)} <small>mm/s · F${f}</small>`;
+  $('mk-slow').classList.toggle('on', v<=2);
+  $('mk-med').classList.toggle('on', v>2 && v<=10);
+  $('mk-fast').classList.toggle('on', v>10);
+}
+
+function syncControls(){
+  const p = state.params;
+  $('sp-speed').value=p.speed;
+  $('sp-zdep').value=p.zDeposit;     $('sp-zdep-val').textContent=p.zDeposit;
+  $('sp-zlift').value=p.zLift;       $('sp-zlift-val').textContent=p.zLift;
+  $('sp-passes').value=p.passes;     $('sp-passes-val').textContent=p.passes;
+  $('sp-startpause').value=p.startPause; $('sp-startpause-val').textContent=p.startPause;
+  $('sp-stoppause').value=p.stopPause;   $('sp-stoppause-val').textContent=p.stopPause;
+  $('chk-path').checked=state.showPath;
+  $('mat-bioink').value=p.bioink||'gen'; $('mat-substrate').value=p.substrate||'petri';
+  $('chk-optic').checked=!!p.optic;
+  $('op-irr').value=p.irradiance; $('op-dose').value=p.dose; $('op-wl').value=p.wavelength;
+  $('op-spot').value=p.spotDiam; $('op-layers').value=p.layers; $('op-layerh').value=p.layerH;
+  updateOpticUI();
+  $('filename').value=state.filename;
+  speedLabel();
+}
+
+// --- velocidad (control principal) ---
+$('sp-speed').addEventListener('input', e => { state.params.speed=+e.target.value; speedLabel(); changed(); });
+function nudgeSpeed(delta){
+  const v = clamp(round2(state.params.speed + delta), 0.5, 50);
+  state.params.speed = v; $('sp-speed').value = v; speedLabel(); changed();
+}
+$('sp-faster').onclick = () => nudgeSpeed(+0.5);
+$('sp-slower').onclick = () => nudgeSpeed(-0.5);
+
+// --- alturas Z ---
+$('sp-zdep').addEventListener('input', e => { state.params.zDeposit=clamp(+e.target.value||0,0,Z_MAX); $('sp-zdep-val').textContent=state.params.zDeposit; changed(); });
+$('sp-zlift').addEventListener('input', e => { state.params.zLift=clamp(+e.target.value||0,0,Z_MAX); $('sp-zlift-val').textContent=state.params.zLift; changed(); });
+
+// --- recorrido ---
+$('sp-passes').addEventListener('input', e => { state.params.passes=+e.target.value; $('sp-passes-val').textContent=e.target.value; changed(); });
+$('sp-startpause').addEventListener('input', e => { state.params.startPause=+e.target.value||0; $('sp-startpause-val').textContent=state.params.startPause; changed(); });
+$('sp-stoppause').addEventListener('input', e => { state.params.stopPause=+e.target.value||0; $('sp-stoppause-val').textContent=state.params.stopPause; changed(); });
+$('chk-path').addEventListener('change', e => { state.showPath=e.target.checked; render(); });
+// material biologico: cambia color de deposito (2D y 3D) y tinte del medio
+$('mat-bioink').addEventListener('change', e => { state.params.bioink=e.target.value; if(state.view==='2d') render(); changed(); });
+$('mat-substrate').addEventListener('change', e => { state.params.substrate=e.target.value; if(state.view==='2d') render(); changed(); });
+
+// ---- MODULO OPTICO (fotopolimerizacion): calculos EN VIVO + persistencia en el estado ----
+// t_cure = Dosis / Irradiancia (s/punto);  v_cure = Diametro_spot / t_cure (mm/s).
+// El feedrate de curado (mm/min) lo usara el gcode en modo optico (Parte 2).
+function opticTimes(){
+  const p=state.params;
+  const irr=Math.max(0.0001, +p.irradiance||0);
+  const t = (+p.dose||0) / irr;                  // s por punto
+  const v = t>0 ? (+p.spotDiam||0) / t : 0;      // mm/s
+  return { t, v, feed: Math.max(1, Math.round(v*60)) };
+}
+const fmt2ES = n => Number(isFinite(n)?n:0).toLocaleString('es-ES',{minimumFractionDigits:2, maximumFractionDigits:2});
+function updateOpticUI(){
+  const on=!!state.params.optic;
+  const pan=$('optic-panel'); if(pan) pan.classList.toggle('hidden', !on);
+  const {t,v}=opticTimes();
+  if($('op-tcure')) $('op-tcure').textContent = fmt2ES(t)+' s';
+  if($('op-vcure')) $('op-vcure').textContent = '≈ '+fmt2ES(v)+' mm/s';
+}
+// si estamos en el Estudio 3D, regenera la simulacion (sim.segs) para que el apilado/haz
+// se reflejen al instante; el loop reconstruye los cordones al cambiar la key.
+function refreshSim3D(){ if(state.view==='3d' && T3.ok && !sim.playing){ buildSim(); } }
+$('chk-optic').addEventListener('change', e => { state.params.optic=e.target.checked; updateOpticUI(); refreshSim3D(); changed(); });
+[['op-irr','irradiance'],['op-dose','dose'],['op-wl','wavelength'],['op-spot','spotDiam'],['op-layers','layers'],['op-layerh','layerH']].forEach(([id,key])=>{
+  $(id).addEventListener('input', e => { const v=+e.target.value; if(isFinite(v)) state.params[key]=v; updateOpticUI(); refreshSim3D(); changed(); });
+});
+
+$('filename').addEventListener('input', e => {
+  e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,8);
+  state.filename = e.target.value; updateOutput();
+});
+
+// --- editor de la placa seleccionada ---
+['di-x','di-y'].forEach(id => {
+  $(id).addEventListener('focus', () => pushHistory());
+  $(id).addEventListener('input', () => {
+    if(!selection || selection.kind!=='dish') return;
+    const s = findDish(selection.id); if(!s) return;
+    const c = clampDishCenter(+$('di-x').value||0, +$('di-y').value||0, s.d);
+    s.cx=round2(c.cx); s.cy=round2(c.cy);
+    render(); updateOutput();
+  });
+});
+$('di-del').onclick = () => { if(selection && selection.kind==='dish') deleteSelection(); };
+
+// --- editor del trazo seleccionado (lineas de 2 puntos) ---
+['st-x0','st-y0','st-x1','st-y1'].forEach(id => {
+  $(id).addEventListener('focus', () => pushHistory());
+  $(id).addEventListener('input', () => {
+    if(!selection || selection.kind!=='stroke') return;
+    const s = findStroke(selection.id); if(!s || s.pts.length!==2) return;
+    s.pts[0]=clampXY({x:+$('st-x0').value||0, y:+$('st-y0').value||0});
+    s.pts[1]=clampXY({x:+$('st-x1').value||0, y:+$('st-y1').value||0});
+    render(); updateOutput();
+  });
+});
+$('st-reverse').addEventListener('click', () => {
+  if(!selection || selection.kind!=='stroke') return;
+  const s = findStroke(selection.id); if(!s) return;
+  pushHistory(); s.pts.reverse(); changed();
+});
+
+// --- patron parametrico (recortado al circulo de la placa) ---
+function patternTarget(){
+  if(selection && selection.kind==='dish'){ const s=findDish(selection.id); if(s) return s; }
+  return state.dishes.length ? state.dishes[0] : null;
+}
+function genPattern(){
+  const t = patternTarget();
+  if(!t) return [];
+  const type=$('pat-type').value, orient=$('pat-orient').value;
+  const count=+$('pat-count').value, inset=+$('pat-inset').value;
+  const r = t.d/2 - inset;
+  if(r<=0) return [];
+  const cx=t.cx, cy=t.cy;
+  const positions=(a,b,n)=>{ if(n<=1) return [(a+b)/2]; const arr=[]; for(let i=0;i<n;i++) arr.push(a+(b-a)*i/(n-1)); return arr; };
+  const halfChord=(o)=>{ const v=r*r-o*o; return v>0 ? Math.sqrt(v) : -1; };  // semicuerda del circulo
+  const out=[];
+  const addVert=(xs)=>xs.forEach((x,i)=>{ const h=halfChord(x-cx); if(h>0){ const a={x,y:cy-h}, b={x,y:cy+h}; out.push({pts: i%2 ? [b,a] : [a,b]}); } });
+  const addHorz=(ys)=>ys.forEach((y,i)=>{ const h=halfChord(y-cy); if(h>0){ const a={x:cx-h,y}, b={x:cx+h,y}; out.push({pts: i%2 ? [b,a] : [a,b]}); } });
+  if(type==='parallel' || type==='grid'){
+    if(orient==='v') addVert(positions(cx-r,cx+r,count)); else addHorz(positions(cy-r,cy+r,count));
+    if(type==='grid'){ if(orient==='v') addHorz(positions(cy-r,cy+r,count)); else addVert(positions(cx-r,cx+r,count)); }
+  } else if(type==='zigzag'){
+    const pts=[];
+    if(orient==='v') positions(cx-r,cx+r,count).forEach((x,i)=>{ const h=halfChord(x-cx); if(h>0){ const up=i%2===0; pts.push({x,y:up?cy-h:cy+h}); pts.push({x,y:up?cy+h:cy-h}); } });
+    else             positions(cy-r,cy+r,count).forEach((y,i)=>{ const h=halfChord(y-cy); if(h>0){ const l=i%2===0; pts.push({x:l?cx-h:cx+h,y}); pts.push({x:l?cx+h:cx-h,y}); } });
+    if(pts.length>=2) out.push({pts});
+  }
+  // clamp por si la placa toca el borde (P100): nada fuera del area segura
+  return out.map(s => ({ pts: s.pts.map(clampXY) }));
+}
+function updatePatternPreview(){
+  $('pat-count-val').textContent=$('pat-count').value;
+  $('pat-inset-val').textContent=$('pat-inset').value+' mm';
+  const t=patternTarget();
+  $('pat-target').textContent = t
+    ? `Objetivo: placa P${t.d} ${(selection&&selection.kind==='dish')?'(seleccionada)':'(primera)'} en (${round2(t.cx)}, ${round2(t.cy)})`
+    : 'Coloca una placa Petri primero (arrastrala a la cama).';
+  ui.patternPreview = genPattern();
+  render();
+}
+['pat-type','pat-orient','pat-count','pat-inset'].forEach(id => $(id).addEventListener('input', updatePatternPreview));
+$('btn-pattern-apply').addEventListener('click', () => {
+  const strokes = genPattern();
+  if(!strokes.length){ flash('Coloca una placa y ajusta el patron','info'); return; }
+  pushHistory();
+  strokes.forEach(s => addStroke(s));
+  ui.patternPreview=[]; setSelection(null); setMode('select'); changed();
+});
+
+/* ============================================================================
+   SECCION 5b — Configuraciones y almacenamiento (localStorage)
+   ============================================================================ */
+
+const LS = {
+  get(k, def){ try{ const v=localStorage.getItem(k); return v?JSON.parse(v):def; }catch(e){ return def; } },
+  set(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); return true; }catch(e){ return false; } },
+};
+
+function loadConfig(cfg){
+  const def = {speed:1, zDeposit:14, zLift:40, passes:1, startPause:5, stopPause:2, bioink:'gen', substrate:'petri',
+               optic:false, irradiance:184, dose:300, wavelength:430, spotDiam:5, layers:3, layerH:0.2};
+  state.dishes  = (cfg.dishes ||[]).map(s => ({ id:uid(), cx:s.cx, cy:s.cy, d:s.d }));
+  state.strokes = (cfg.strokes||[]).map(s => ({ id:uid(), pts:s.pts.map(p=>({x:p.x, y:p.y})) }));
+  state.params  = Object.assign({}, def, cfg.params||{});
+  if(cfg.filename) state.filename = cfg.filename;
+  setSelection(null); syncControls();
+}
+
+function flash(msg, lvl='ok'){
+  const box=$('warnings'); const d=document.createElement('div');
+  d.className='warn '+lvl; d.textContent=(lvl==='ok'?'✔ ':'ℹ ')+msg; box.prepend(d);
+  setTimeout(()=>d.remove(), 2800);
+}
+
+const CFG_KEY = 'biostudio_user_presets';
+const getConfigs = () => LS.get(CFG_KEY, {});
+
+function snapshotConfig(){
+  return {
+    dishes:   state.dishes.map(s => ({ cx:s.cx, cy:s.cy, d:s.d })),
+    strokes:  state.strokes.map(s => ({ pts:s.pts.map(p => ({ x:p.x, y:p.y })) })),
+    params:   { ...state.params },
+    filename: state.filename,
+    savedAt:  Date.now(),
+  };
+}
+
+const fmtSavedAt = (ts) => ts
+  ? new Date(ts).toLocaleString('es-ES', { dateStyle:'short', timeStyle:'short' })
+  : 'fecha desconocida';
+
+function renderConfigList(){
+  const box = $('cfg-list'); const cfgs = getConfigs();
+  const names = Object.keys(cfgs).sort((a,b) => (cfgs[b].savedAt||0) - (cfgs[a].savedAt||0));
+  box.innerHTML = '';
+  if(names.length === 0){
+    box.innerHTML = '<div class="cfg-empty">Aun no has guardado ninguna configuracion. Coloca una placa, dibuja tu recorrido, ajusta los parametros y pulsa «Guardar configuracion actual».</div>';
+    return;
+  }
+  names.forEach(n => {
+    const c  = cfgs[n];
+    const nd = c.dishes  ? c.dishes.length  : 0;
+    const nl = c.strokes ? c.strokes.length : 0;
+    const card = document.createElement('div'); card.className = 'cfg-card';
+    const cn = document.createElement('span'); cn.className = 'cn'; cn.textContent = n;
+    const cd = document.createElement('span'); cd.className = 'cd';
+    cd.textContent = `${fmtSavedAt(c.savedAt)} · ${nd} placa(s), ${nl} trazo(s)`;
+    const row = document.createElement('div'); row.className = 'row2';
+    const bLoad = document.createElement('button'); bLoad.className = 'btn small';        bLoad.textContent = 'Cargar';
+    const bDel  = document.createElement('button'); bDel.className  = 'btn small danger'; bDel.textContent  = 'Borrar';
+    bLoad.onclick = () => { pushHistory(); loadConfig(c); changed(); flash('Cargada: ' + n); };
+    bDel.onclick  = () => {
+      const all = getConfigs(); delete all[n]; LS.set(CFG_KEY, all);
+      renderConfigList(); flash('Borrada: ' + n, 'info');
+    };
+    row.appendChild(bLoad); row.appendChild(bDel);
+    card.appendChild(cn); card.appendChild(cd); card.appendChild(row);
+    box.appendChild(card);
+  });
+}
+
+$('btn-save-cfg').onclick = () => {
+  const name = $('cfg-name').value.trim();
+  if(!name){ flash('Escribe un nombre para guardar', 'info'); return; }
+  const cfgs = getConfigs();
+  const existed = Object.prototype.hasOwnProperty.call(cfgs, name);
+  cfgs[name] = snapshotConfig();
+  if(LS.set(CFG_KEY, cfgs)){
+    renderConfigList(); $('cfg-name').value = '';
+    flash((existed ? 'Actualizada: ' : 'Guardada: ') + name);
+  } else {
+    flash('No se pudo guardar (localStorage bloqueado en este navegador)', 'info');
+  }
+};
+
+// ---- sesion (autoguardado de lo ultimo en pantalla) ----
+let saveTimer=null;
+function saveSession(){ clearTimeout(saveTimer); saveTimer=setTimeout(()=>{ LS.set('biostudio_session', JSON.parse(snapshot())); }, 400); }
+function loadSession(){ const s=LS.get('biostudio_session', null); if(s && Array.isArray(s.dishes)){ loadConfig(s); return true; } return false; }
+
+// ---- botones de la barra superior ----
+document.querySelectorAll('#modes .btn').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+$('btn-undo').onclick   = undo;
+$('btn-delete').onclick = deleteSelection;
+$('btn-clear').onclick  = () => { pushHistory(); state.dishes=[]; state.strokes=[]; ui.pendingPts=[]; setSelection(null); changed(); };
+
+/* ============================================================================
+   SECCION 5c — Salida (gcode, descarga, visor), validaciones, animacion e init
+   ============================================================================ */
+
+function fmtTime(s){ s=Math.round(s); const m=Math.floor(s/60), r=s%60; return m ? `${m} min ${r} s` : `${r} s`; }
+
+function renderWarnings(warns){
+  const box=$('warnings'); box.innerHTML='';
+  warns.forEach(w=>{
+    const d=document.createElement('div');
+    d.className='warn ' + (w.lvl==='error'?'error':w.lvl==='warning'?'warning':'info');
+    d.textContent = (w.lvl==='error'?'⛔ ':w.lvl==='warning'?'⚠ ':'ℹ ') + w.msg;
+    box.appendChild(d);
+  });
+}
+
+function updateOutput(){
+  const built = buildOperations();
+  const a = analyze(built);
+  $('summary').innerHTML = a.strokes
+    ? `<b>${a.strokes}</b> linea(s) · <b>${a.depMM.toFixed(1)}</b> mm depositados · Z dep <b>${built.zDep}</b> / lift <b>${built.zLift}</b> mm · tiempo estimado <b>${fmtTime(a.totalT)}</b>`
+    : 'Sin lineas. Coloca una placa y dibuja un trazo, o carga una configuracion guardada.';
+  renderWarnings(a.warns);
+  if(validateGcodeBounds(opsToGcode(built.ops)).length === 0) clearBlock();
+}
+
+const currentGcode = () => opsToGcode(buildOperations().ops);
+
+// Valida que TODA coordenada emitida cae dentro de los limites de seguridad:
+// X,Y en [XY_MIN,XY_MAX] y Z en [Z_MIN,Z_MAX]. Solo mira tokens EXPLICITOS de
+// cada G0/G1 (asi el lift de Z tras el home, sin X/Y, no da falso positivo).
+function validateGcodeBounds(text){
+  const bad = [];
+  text.split('\n').forEach((ln, i) => {
+    const code = ln.split(';')[0].trim();
+    if(!/^G[01]\b/.test(code)) return;
+    const mx = code.match(/X(-?\d+(?:\.\d+)?)/);
+    const my = code.match(/Y(-?\d+(?:\.\d+)?)/);
+    const mz = code.match(/Z(-?\d+(?:\.\d+)?)/);
+    const x = mx ? parseFloat(mx[1]) : null;
+    const y = my ? parseFloat(my[1]) : null;
+    const z = mz ? parseFloat(mz[1]) : null;
+    const why = [];
+    if(x!==null && (x < XY_MIN - EPS || x > XY_MAX + EPS)) why.push('X='+x);
+    if(y!==null && (y < XY_MIN - EPS || y > XY_MAX + EPS)) why.push('Y='+y);
+    if(z!==null && (z < Z_MIN - EPS || z > Z_MAX + EPS)) why.push('Z='+z);
+    if(why.length) bad.push({ lineNo:i+1, code, x, y, z, why });
+  });
+  return bad;
+}
+
+function showBlockMsg(headline, sub){
+  const el = $('gcode-block');
+  el.innerHTML = headline + (sub ? `<span class="bb-sub">${sub}</span>` : '');
+  el.classList.remove('hidden');
+}
+function showBlock(bad){
+  const b0 = bad[0];
+  const xs = (b0.x!==null) ? b0.x : '?', ys = (b0.y!==null) ? b0.y : '?';
+  showBlockMsg(
+    `BLOQUEADO: coordenada fuera del bed (X=${xs}, Y=${ys}) - el motor podria forzarse contra el tope`,
+    `${bad.length} coordenada(s) fuera del area segura [${XY_MIN}-${XY_MAX} mm]. ` +
+    `El punto problematico se marca en rojo en el canvas. Acerca el trazo al centro de la placa y vuelve a intentarlo.`
+  );
+}
+function clearBlock(){ $('gcode-block').classList.add('hidden'); $('gcode-block').innerHTML=''; }
+
+// ---- doble-check de CALOR (la maquina SOLO mueve XYZ) ----------------
+// Cubre el regex pedido (M104 M105 M106 M107 M109 M110 M116 M140 M82 M83) y
+// ADEMAS M190 (espera de cama). Solo mira la PARTE DE COMANDO de cada linea
+// (lo previo a ';') para los M-codes; las frases "heater off" en la linea entera.
+const HEAT_RE = /\bM(104|105|106|107|109|110|116|140|190|82|83)\b/;
+const HEAT_COMMENT_RE = /extruder heater off|bed heater off/i;
+function validateNoHeat(text){
+  const hits = [], comments = [];
+  text.split('\n').forEach((ln, i) => {
+    const code = ln.split(';')[0];
+    const m = code.match(HEAT_RE);
+    if(m) hits.push({ cmd:m[0], lineNo:i+1, line:ln.trim() });
+    if(HEAT_COMMENT_RE.test(ln)) comments.push({ lineNo:i+1, line:ln.trim() });
+  });
+  return { clean: hits.length===0 && comments.length===0, hits, comments };
+}
+function showHeatBlock(heat){
+  const first = heat.hits[0] ? heat.hits[0].cmd : 'comentario de calor';
+  const detail = [
+    ...heat.hits.map(h => `linea ${h.lineNo}: ${h.cmd}`),
+    ...heat.comments.map(c => `linea ${c.lineNo}: "${c.line}"`)
+  ].join(' · ');
+  showBlockMsg(
+    `BLOQUEADO: encontrado ${first} - comando de calor/ventilador/extrusion PROHIBIDO`,
+    `La bioimpresora modificada SOLO mueve XYZ y no debe calentar nunca. ${detail}`
+  );
+}
+
+function downloadText(filename, text){
+  const blob = new Blob([text], {type:'text/plain'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href=url; a.download=filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url), 1000);
+}
+
+function incrementFilename(){
+  const m = state.filename.match(/^([A-Z]*?)(\d+)$/);
+  if(!m) return;
+  const base=m[1], width=m[2].length;
+  let s = String(parseInt(m[2],10)+1);
+  if(s.length < width) s = s.padStart(width,'0');
+  const name = base + s;
+  if(name.length <= 8){ state.filename = name; $('filename').value = name; }
+}
+
+$('btn-generate').onclick = () => {
+  if(!/^[A-Z0-9]{1,8}$/.test(state.filename)){ flash('Nombre no valido: solo A-Z y 0-9, max 8 caracteres','info'); return; }
+  if(state.strokes.filter(s=>s.pts.length>=2).length === 0){ flash('No hay lineas que generar','info'); return; }
+  const text = currentGcode();
+  // DOBLE-CHECK DE CALOR: imprime SIEMPRE en consola y BLOQUEA si hay calor.
+  const heat = validateNoHeat(text);
+  if(heat.clean){
+    console.log('VALIDACION CALOR: 0 comandos prohibidos encontrados (OK)');
+  } else {
+    const first = heat.hits[0] ? heat.hits[0].cmd : 'comentario de calor';
+    console.error('BLOQUEADO: encontrado ' + first);
+    showHeatBlock(heat);
+    flash('Descarga BLOQUEADA: comando de calor detectado', 'info');
+    updateOutput();
+    return;
+  }
+  // BLOQUEO DURO: ninguna coordenada puede salir del area segura del motor.
+  const bad = validateGcodeBounds(text);
+  if(bad.length){
+    showBlock(bad);
+    flash('Descarga BLOQUEADA: coordenada fuera del bed', 'info');
+    updateOutput();
+    return;
+  }
+  clearBlock();
+  downloadText(state.filename + '.gcode', text);
+  $('gcode-text').value = text;
+  flash('Descargado ' + state.filename + '.gcode');
+  incrementFilename(); saveSession(); updateOutput();
+};
+
+$('btn-viewgcode').onclick = () => {
+  const v=$('gcode-view'); const open=v.classList.toggle('open');
+  $('btn-viewgcode').textContent = open ? 'Ocultar gcode' : 'Ver gcode';
+  if(open) $('gcode-text').value = currentGcode();
+};
+
+// ---- validacion del gcode actual (criterios de seguridad) ----
+function runAutotest(){
+  const g = currentGcode();
+  const all  = g.split('\n').filter(l => l.trim() !== '');
+  const code = all.filter(l => !l.startsWith(';'));
+  const checks = [];
+  checks.push(['hay al menos un trazo', state.strokes.some(s => s.pts.length >= 2)]);
+  checks.push(['empieza G21/G90/G28', code[0]==='G21' && code[1]==='G90' && /^G28\b/.test(code[2]||'')]);
+  checks.push(['sin M calor/ventilador/extrusion', validateNoHeat(g).clean]);
+  let eOK=true; code.forEach(l => { if(/^G[01]\b/.test(l) && /\bE/.test(l)) eOK=false; });
+  checks.push(['sin parametro E', eOK]);
+  checks.push([`XY en [${XY_MIN},${XY_MAX}] y Z en [${Z_MIN},${Z_MAX}]`, validateGcodeBounds(g).length === 0]);
+  checks.push(['termina en M84', code[code.length-1]==='M84']);
+  checks.push(['nombre 8.3 ASCII', /^[A-Z0-9]{1,8}$/.test(state.filename)]);
+  return { pass: checks.every(c => c[1]), checks, lines: all.length };
+}
+
+$('btn-autotest').onclick = () => {
+  const r = runAutotest();
+  const box = $('warnings'); box.innerHTML = '';
+  const summary = document.createElement('div');
+  summary.className = 'warn ' + (r.pass ? 'ok' : 'error');
+  summary.textContent = (r.pass ? '✔ ' : '⛔ ') +
+    `Validacion del gcode actual: ${r.checks.filter(c=>c[1]).length}/${r.checks.length} criterios correctos · ${r.lines} lineas`;
+  box.appendChild(summary);
+  r.checks.forEach(c => {
+    const d = document.createElement('div'); d.className = 'warn ' + (c[1] ? 'ok' : 'error');
+    d.textContent = (c[1] ? '✔ ' : '⛔ ') + c[0];
+    box.appendChild(d);
+  });
+  window.__autotest = { pass: r.pass, checks: r.checks };
+  console.log('[VALIDACION]', JSON.stringify({ pass:r.pass, fails:r.checks.filter(c=>!c[1]).map(c=>c[0]) }));
+};
+
+// ---- animacion del recorrido ----
+function buildAnim(){
+  const built = buildOperations();
+  const segs = []; let cx=0, cy=0;
+  for(const op of built.ops){
+    if(op.t==='move'){
+      const L = Math.hypot(op.x-cx, op.y-cy);
+      if(L>0.001){ const vis = op.kind==='deposit' ? Math.max(6, state.params.speed*4) : 120; segs.push({x0:cx,y0:cy,x1:op.x,y1:op.y,dur:L/vis,kind:op.kind}); }
+      cx=op.x; cy=op.y;
+    } else if(op.t==='dwell'){ segs.push({x0:cx,y0:cy,x1:cx,y1:cy,dur:0.5,kind:'dwell'}); }
+  }
+  anim.segs=segs; anim.total=segs.reduce((a,s)=>a+s.dur,0)||0.001; anim.t=0; anim.last=0;
+}
+function animFrame(ts){
+  if(!anim.playing) return;
+  if(!anim.last) anim.last=ts;
+  anim.t += (ts-anim.last)/1000; anim.last=ts;
+  if(anim.t >= anim.total){ anim.playing=false; anim.marker=null; $('btn-anim').textContent='▶ Animar'; render(); return; }
+  let acc=0;
+  for(const s of anim.segs){
+    if(anim.t <= acc + s.dur){ const f = s.dur>0 ? (anim.t-acc)/s.dur : 1; anim.marker={x:s.x0+(s.x1-s.x0)*f, y:s.y0+(s.y1-s.y0)*f, kind:s.kind}; break; }
+    acc += s.dur;
+  }
+  render(); anim.raf = requestAnimationFrame(animFrame);
+}
+function toggleAnim(){
+  if(anim.playing){ anim.playing=false; anim.marker=null; $('btn-anim').textContent='▶ Animar'; render(); return; }
+  buildAnim(); if(!anim.segs.length){ flash('Nada que animar','info'); return; }
+  anim.playing=true; $('btn-anim').textContent='⏸ Parar'; anim.raf=requestAnimationFrame(animFrame);
+}
+$('btn-anim').onclick = toggleAnim;
+
+/* ============================================================================
+   SECCION 6 — ESTUDIO 3D (visor vendible). Motor 3D propio en Canvas 2D, sin
+   dependencias. LEE el estado real (state.dishes) y DERIVA la animacion de
+   buildOperations(). No toca el gcode ni las validaciones de seguridad.
+   ============================================================================ */
+const cv3  = document.getElementById('view3d');   // ahora es el canvas WebGL de three.js
+// view3/sim: mismas estructuras que la version 2D (las usan los botones y el HUD).
+const view3  = { autoRotate:true, showShadows:true, showGrid:true };
+const sim    = { playing:false, done:false, t:0, total:0, segs:[], depAll:[], park:null,
+                 speed:1, raf:null, last:0, hudLast:0, volUL:0, safe:true };
+
+const DISH_VIS_H = 15;   // alto visual de la placa (mm) en la escena 3D
+const BEAD_Y     = 3;    // altura del gel sobre el suelo de la placa (centro del cordon)
+const LAYER_VIS_STEP = 1.5;  // separacion VISUAL entre capas apiladas (mm). Menor que el diametro del cordon
+                             // (~1.7) -> las capas se TOCAN/solapan (sin hueco). El apilado REAL (0.2mm) seria
+                             // invisible; se exagera SOLO en el render para que se vea la estructura 3D.
+// Colores de la maquina (hex para three.js): aluminio, plastico blanco, bed negro, acento teal.
+const MAT = { alu:0xb0b4ba, aluDk:0x2c3037, white:0xe6e9ed, bed:0x14171b,
+              accent:0x16b0a0, pump:0xe2e5ea, syringe:0xe7eef6 };
+
+/* ============================================================================
+   MOTOR three.js. Mapeo de coordenadas: el estado usa (x, y) en mm sobre la cama;
+   en la escena 3D -> mundo (X = x, Z = y[profundidad], Y = altura hacia arriba).
+   La camara orbita el centro de la cama (50, *, 50). Solo cambia el RENDER del 3D.
+   ============================================================================ */
+const T3 = { ok:false, renderer:null, scene:null, camera:null, controls:null,
+             root:null, gDish:null, gBead:null, head:null, env:null, dirLight:null,
+             ground:null, grid:null, presetT:null, presetCam:null, presetK:0, dishesKey:'', beadsKey:'' };
+
+// helper: punto del estado (x,y mm) -> Vector3 mundo a una altura dada
+function W3v(x, y, h){ return new THREE.Vector3(x, h, y); }
+
+// Entorno (reflejos de "estudio") generado por codigo -> sin archivos, offline
+function makeEnvTexture(){
+  const c=document.createElement('canvas'); c.width=512; c.height=256; const g=c.getContext('2d');
+  const grad=g.createLinearGradient(0,0,0,256);
+  grad.addColorStop(0,'#46535d'); grad.addColorStop(0.42,'#232b32'); grad.addColorStop(0.5,'#192026'); grad.addColorStop(1,'#0b0f12');
+  g.fillStyle=grad; g.fillRect(0,0,512,256);
+  // "ventanas" claras suaves -> reflejos interesantes en el cristal
+  g.fillStyle='rgba(190,215,225,0.55)'; g.fillRect(70,46,110,46); g.fillStyle='rgba(150,235,220,0.30)'; g.fillRect(330,34,120,40);
+  const tex=new THREE.CanvasTexture(c); tex.mapping=THREE.EquirectangularReflectionMapping; return tex;
+}
+
+function init3D(){
+  if(T3.ok) return;
+  const renderer=new THREE.WebGLRenderer({canvas:cv3, antialias:true});
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio||1, 2));
+  renderer.outputEncoding=THREE.sRGBEncoding;
+  renderer.toneMapping=THREE.ACESFilmicToneMapping; renderer.toneMappingExposure=0.72;
+  renderer.physicallyCorrectLights=true;
+  renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+  T3.renderer=renderer;
+  const scene=new THREE.Scene(); T3.scene=scene;
+  // entorno para reflejos del cristal
+  const pmrem=new THREE.PMREMGenerator(renderer); pmrem.compileEquirectangularShader();
+  T3.env=pmrem.fromEquirectangular(makeEnvTexture()).texture; scene.environment=T3.env;
+  // fondo oscuro de estudio + niebla sutil (atmosfera/profundidad: el fondo se diluye)
+  scene.background=new THREE.Color(0x0c0f12);
+  scene.fog=new THREE.Fog(0x0a0d11, 240, 820);
+  // camara
+  const camera=new THREE.PerspectiveCamera(40, 1, 1, 3000); T3.camera=camera;
+  camera.position.set(150, 120, 195);
+  // controles
+  const controls=new THREE.OrbitControls(camera, renderer.domElement); T3.controls=controls;
+  controls.enableDamping=true; controls.dampingFactor=0.08;
+  controls.minDistance=70; controls.maxDistance=520;
+  controls.maxPolarAngle=Math.PI*0.49;        // no pasar por debajo del suelo
+  controls.target.set(50, 6, 50);
+  controls.autoRotate=view3.autoRotate; controls.autoRotateSpeed=0.6;
+  // raiz de la escena
+  const root=new THREE.Group(); scene.add(root); T3.root=root;
+  buildStudio3();
+  T3.gDish=new THREE.Group(); root.add(T3.gDish);
+  T3.gBead=new THREE.Group(); root.add(T3.gBead);
+  buildHead3();
+  // --- post-proceso: bloom (brillo del gel/punta) + DOF (desenfoque del fondo) + sRGB ---
+  // El RenderPass dibuja en lineal; el GammaCorrectionShader final convierte a sRGB
+  // (evita colores lavados). Si algo fallara, render3d cae a render directo.
+  try{
+    const composer=new THREE.EffectComposer(renderer); T3.composer=composer;
+    // primer pase: SSAO (oclusion ambiental -> sombras de contacto suaves, mas profundidad)
+    // si esta disponible; renderiza la escena + AO. Si fallara, RenderPass normal.
+    let firstPass=null;
+    try{ if(THREE.SSAOPass){ const ssao=new THREE.SSAOPass(scene, camera, 1, 1);
+      ssao.kernelRadius=10; ssao.minDistance=0.0016; ssao.maxDistance=0.05; ssao.output=THREE.SSAOPass.OUTPUT.Default;
+      T3.ssao=ssao; firstPass=ssao; } }catch(e){ console.warn('[3D] SSAO no disponible:', e.message); }
+    composer.addPass(firstPass || new THREE.RenderPass(scene, camera));
+    // bloom SUAVE: realza el glow neon de la biotinta sin quemar a blanco. strength/radius
+    // moderados + threshold bajo para que el emissive fluorescente (incl. magenta) florezca.
+    const bloom=new THREE.UnrealBloomPass(new THREE.Vector2(256,256), 0.18, 0.5, 0.66); T3.bloom=bloom; composer.addPass(bloom);
+    const bokeh=new THREE.BokehPass(scene, camera, { focus:260, aperture:0.00022, maxblur:0.006 }); T3.bokeh=bokeh; composer.addPass(bokeh);
+    composer.addPass(new THREE.ShaderPass(THREE.GammaCorrectionShader));
+    // FXAA (antialiasing): el composer no conserva el MSAA del renderer -> sin esto los
+    // bordes salen dentados. Es el ultimo pase; su resolucion se ajusta en resizeCanvas3.
+    const fxaa=new THREE.ShaderPass(THREE.FXAAShader); T3.fxaa=fxaa; composer.addPass(fxaa);
+    T3.usePost=true;
+  }catch(e){ T3.usePost=false; console.warn('[3D] post-proceso desactivado:', e.message); }
+  T3.ok=true;
+}
+
+// Suelo de estudio + plataforma (plancha teal, base blanca, cama negra) + luces + grid
+function buildStudio3(){
+  const scene=T3.scene, root=T3.root;
+  // suelo de estudio: REFLECTOR (reflejo tenue, plato pulido) + plano que recibe la
+  // sombra blanda por encima (ShadowMaterial: oscuro solo donde hay sombra).
+  const reflector=new THREE.Reflector(new THREE.PlaneGeometry(2000,2000), {
+    clipBias:0.003, textureWidth:1024, textureHeight:1024, color:0x171d24 });
+  reflector.rotation.x=-Math.PI/2; reflector.position.y=-9.35; scene.add(reflector); T3.ground=reflector;
+  const shadowFloor=new THREE.Mesh(new THREE.PlaneGeometry(700,700), new THREE.ShadowMaterial({opacity:0.4}));
+  shadowFloor.rotation.x=-Math.PI/2; shadowFloor.position.y=-9.28; shadowFloor.receiveShadow=true; scene.add(shadowFloor);
+  // helper: placa con esquinas REDONDEADAS y BISEL (ExtrudeGeometry, solo core THREE).
+  // La base queda en y=cyBottom (se centra por bounding box, robusto al bisel).
+  const roundedPlate=(w,d,h,r,bevel,mat,cyBottom)=>{
+    r=Math.min(r, w/2-0.2, d/2-0.2);
+    const sh=new THREE.Shape(); const x0=-w/2, z0=-d/2;
+    sh.moveTo(x0+r,z0);
+    sh.lineTo(x0+w-r,z0); sh.absarc(x0+w-r,z0+r,r,-Math.PI/2,0,false);
+    sh.lineTo(x0+w,z0+d-r); sh.absarc(x0+w-r,z0+d-r,r,0,Math.PI/2,false);
+    sh.lineTo(x0+r,z0+d); sh.absarc(x0+r,z0+d-r,r,Math.PI/2,Math.PI,false);
+    sh.lineTo(x0,z0+r); sh.absarc(x0+r,z0+r,r,Math.PI,Math.PI*1.5,false);
+    const geo=new THREE.ExtrudeGeometry(sh,{depth:Math.max(0.1,h-2*bevel),bevelEnabled:bevel>0,bevelThickness:bevel,bevelSize:bevel,bevelSegments:2,curveSegments:18,steps:1});
+    geo.rotateX(-Math.PI/2); geo.computeBoundingBox(); geo.translate(0,-geo.boundingBox.min.y,0);
+    const m=new THREE.Mesh(geo,mat); m.position.set(50,cyBottom,50); m.castShadow=true; m.receiveShadow=true; root.add(m); return m;
+  };
+  // --- materiales de la plataforma (look mecanizado / pro) ---
+  const matAccent=new THREE.MeshPhysicalMaterial({color:MAT.accent, roughness:0.45, metalness:0.0, clearcoat:0.25, clearcoatRoughness:0.28, envMapIntensity:0.3}); // acrilico teal satinado (menos hotspot)
+  const matFrame =new THREE.MeshStandardMaterial({color:0x33383f, roughness:0.5, metalness:0.85, envMapIntensity:0.45});  // marco de aluminio anodizado
+  const matBedTop=new THREE.MeshPhysicalMaterial({color:0x0c0f13, roughness:0.52, metalness:0.3, envMapIntensity:0.3, clearcoat:0.08, clearcoatRoughness:0.4}); // placa de impresion (oscura mate, no quema)
+  const matKnob  =new THREE.MeshStandardMaterial({color:0x6c727a, roughness:0.32, metalness:0.98, envMapIntensity:1.2});   // rueda de nivelacion metalica
+  // plataforma redondeada/biselada: acrilico teal -> marco de aluminio -> placa de impresion
+  roundedPlate(150,172, 2.5, 8, 0.6, matAccent, -9.5);   // plancha acrilica teal (mas profunda: reborde frontal amplio para el logo)
+  roundedPlate(124,124, 4.5, 7, 0.8, matFrame,  -6.5);   // marco/base de aluminio
+  roundedPlate(108,108, 2.0, 6, 0.6, matBedTop, -2);     // placa de impresion (cara superior = y 0)
+  // ruedas de nivelacion metalicas en las 4 esquinas (bajo la placa, visibles en 3/4)
+  [[14,14],[86,14],[14,86],[86,86]].forEach(p=>{
+    const knob=new THREE.Mesh(new THREE.CylinderGeometry(5.5,6,4,28), matKnob);
+    knob.position.set(p[0],-7,p[1]); knob.castShadow=true; knob.receiveShadow=true; root.add(knob);
+  });
+  // --- logo grabado "BIO STUDIO · Adrian Sanz" en la plancha teal (frente) ---
+  const logoC=document.createElement('canvas'); logoC.width=1024; logoC.height=224; const lg=logoC.getContext('2d');
+  lg.textAlign='center'; lg.textBaseline='middle';
+  // texto GRABADO oscuro con halo claro -> legible sobre la plancha teal a cualquier luz
+  lg.shadowColor='rgba(255,255,255,0.55)'; lg.shadowBlur=5;
+  lg.fillStyle='rgba(9,44,40,0.92)'; lg.font='800 100px Segoe UI, Arial, sans-serif'; lg.fillText('BIO STUDIO', 512, 70);
+  lg.fillStyle='rgba(11,52,47,0.9)'; lg.font='600 66px Segoe UI, Arial, sans-serif'; lg.fillText('Adrián Sanz', 512, 162);
+  const logoTex=new THREE.CanvasTexture(logoC); logoTex.anisotropy=4; logoTex.encoding=THREE.sRGBEncoding;
+  // CENTRADO en el reborde teal frontal (z 112..136), totalmente por delante del marco
+  // de aluminio (z<112) -> no se solapa con la plataforma y se ve entero.
+  const logo=new THREE.Mesh(new THREE.PlaneGeometry(92,20.1), new THREE.MeshBasicMaterial({map:logoTex, transparent:true, depthWrite:false}));
+  logo.rotation.x=-Math.PI/2; logo.position.set(50,-6.84,123.5); logo.renderOrder=1; root.add(logo);
+  // --- luces: key calida + fill frio + RIM teal + FOCO CENITAL (estudio dramatico) ---
+  // ambiente mas bajo -> el fondo cae oscuro y la maquina destaca.
+  const hemi=new THREE.HemisphereLight(0xdfeaf2, 0x10141a, 0.3); scene.add(hemi);
+  const key=new THREE.DirectionalLight(0xfff3e0, 1.1); key.position.set(120,180,90);
+  key.castShadow=true; key.shadow.mapSize.set(2048,2048);
+  key.shadow.camera.near=20; key.shadow.camera.far=600;
+  key.shadow.camera.left=-130; key.shadow.camera.right=130; key.shadow.camera.top=130; key.shadow.camera.bottom=-130;
+  key.shadow.bias=-0.0006; key.shadow.radius=6;
+  scene.add(key); scene.add(key.target); key.target.position.set(50,0,50); T3.dirLight=key;
+  const fill=new THREE.DirectionalLight(0x9fd0e0, 0.28); fill.position.set(-90,70,-40); scene.add(fill);
+  // RIM/contra teal por detras-arriba: dibuja el borde de la maquina sobre el fondo
+  const rim=new THREE.DirectionalLight(0x5fe6d4, 1.4); rim.position.set(-30,75,-160);
+  scene.add(rim); scene.add(rim.target); rim.target.position.set(50,12,50);
+  // FOCO CENITAL: cono de luz de estudio sobre la placa (decay 0 = predecible); deja
+  // caer el fondo -> mas dramatismo/contraste. Proyecta su propia sombra.
+  const spot=new THREE.SpotLight(0xfff6ec, 0.7, 0, Math.PI*0.17, 0.75, 0.0); spot.position.set(56,205,72);
+  spot.target.position.set(50,0,52); spot.castShadow=true; spot.shadow.mapSize.set(1024,1024);
+  spot.shadow.camera.near=40; spot.shadow.camera.far=320; spot.shadow.bias=-0.0006;
+  scene.add(spot); scene.add(spot.target); T3.spot=spot;
+  // grid sobre la placa (sutil, tipo grabado)
+  const grid=new THREE.GridHelper(100,10,0x35505c,0x1b2a32); grid.position.set(50,0.05,50);
+  grid.material.transparent=true; grid.material.opacity=0.32; scene.add(grid); T3.grid=grid;
+}
+
+// libera geometria/material de un objeto (al reconstruir) para no acumular memoria
+function disposeObj(o){ o.traverse&&o.traverse(c=>{ if(c.geometry)c.geometry.dispose(); }); if(o.geometry)o.geometry.dispose(); }
+
+// Textura de PROFUNDIDAD del medio: degradado radial en gris (claro al centro, oscuro al
+// borde) generado por codigo (sin archivos -> offline). Multiplicado por el color del medio
+// da volumen de liquido (cupula) en vez de un disco plano. Se crea una vez y se reutiliza.
+let _medDepthTex=null;
+function mediumDepthTex(){
+  if(_medDepthTex) return _medDepthTex;
+  const c=document.createElement('canvas'); c.width=c.height=256; const x=c.getContext('2d');
+  const g=x.createRadialGradient(128,114,14, 128,128,142);
+  g.addColorStop(0,'#bcbcbc'); g.addColorStop(0.45,'#9c9c9c'); g.addColorStop(0.8,'#6a6a6a'); g.addColorStop(1,'#454545');
+  x.fillStyle=g; x.fillRect(0,0,256,256);
+  const t=new THREE.CanvasTexture(c); t.encoding=THREE.sRGBEncoding; _medDepthTex=t; return t;
+}
+
+// Placa Petri: VIDRIO real (transmision + reflejos del entorno) + medio biologico + aro.
+// Se reconstruye solo si cambian las placas o el sustrato.
+function rebuildDishes3(){
+  const key=JSON.stringify(state.dishes.map(d=>[d.id,d.cx,d.cy,d.d]))+'|'+state.params.substrate;
+  if(key===T3.dishesKey) return; T3.dishesKey=key;
+  const g=T3.gDish; while(g.children.length){ const c=g.children.pop(); disposeObj(c); }
+  const sub=substrate().rgb; const subCol=new THREE.Color(sub[0]/255,sub[1]/255,sub[2]/255);
+  const depthTex=mediumDepthTex();
+  state.dishes.forEach(d=>{
+    const r=d.d/2;
+    // medio biologico RICO y con PROFUNDIDAD pero OPACO (sin transmission -> sin parpadeo al
+    // girar): color saturado + textura de degradado radial (cupula de liquido) + clearcoat y
+    // sheen para un brillo humedo + un emissive minimo del propio color para que no se apague
+    // en sombra. Sin transparencia = estable a todos los angulos.
+    const subLite=new THREE.Color(subCol).clone().lerp(new THREE.Color(0xffffff),0.35);
+    const medMat=new THREE.MeshPhysicalMaterial({ color:subCol, map:depthTex, roughness:0.52, metalness:0.0,
+      clearcoat:0.22, clearcoatRoughness:0.3, sheen:0.28, sheenColor:subLite, sheenRoughness:0.7,
+      emissive:subCol.clone().multiplyScalar(0.07), envMapIntensity:0.18 });
+    const med=new THREE.Mesh(new THREE.CylinderGeometry(r-0.25, r-0.25, 1.8, 72), medMat);
+    med.position.set(d.cx, 0.9, d.cy); med.receiveShadow=true; g.add(med);
+    // VIDRIO real: SOLO la pared es transmisiva (unica superficie transparente de la placa
+    // -> al girar no hay reordenacion de transparentes = SIN parpadeo). depthWrite=false +
+    // renderOrder para componerla de forma estable sobre lo opaco.
+    const glassMat=new THREE.MeshPhysicalMaterial({ color:0xffffff, metalness:0, roughness:0.04,
+      transmission:1.0, thickness:1.4, ior:1.5, transparent:true, opacity:1, envMapIntensity:1.0,
+      clearcoat:0.5, clearcoatRoughness:0.06, side:THREE.DoubleSide, depthWrite:false });
+    const wall=new THREE.Mesh(new THREE.CylinderGeometry(r, r, DISH_VIS_H, 80, 1, true), glassMat);
+    wall.position.set(d.cx, DISH_VIS_H/2, d.cy); wall.renderOrder=3; g.add(wall);
+    // aro del borde: OPACO glossy/reflectante (sin transmission) -> filo de vidrio brillante y estable
+    const rim=new THREE.Mesh(new THREE.TorusGeometry(r-0.1, 0.65, 16, 96),
+      new THREE.MeshPhysicalMaterial({color:0xdff0fb, metalness:0.2, roughness:0.08, clearcoat:0.7, clearcoatRoughness:0.06, envMapIntensity:1.1}));
+    rim.rotation.x=-Math.PI/2; rim.position.set(d.cx, DISH_VIS_H, d.cy); g.add(rim);
+  });
+}
+
+// Cordon de gel: un TUBO 3D por cada RUN de deposito (pen-down continuo), con tapas
+// redondeadas. Material translucido/jugoso (gel). Guarda el tiempo [tStart,tEnd] de
+// cada run para revelarlo progresivamente durante la simulacion (setDrawRange).
+function rebuildBeads3(){
+  const bi=bioink();
+  const optic=!!state.params.optic, zDepP=+state.params.zDeposit||0, lhP=+state.params.layerH||0;
+  // la key incluye z, optic y altura de capa -> reconstruye al apilar/togglear el modulo optico
+  const key=JSON.stringify(sim.segs.map(s=>[s.kind,+s.a.x.toFixed(2),+s.a.y.toFixed(2),+s.b.x.toFixed(2),+s.b.y.toFixed(2),+s.a.z.toFixed(2)]))+'|'+bi.glow+'|'+optic+'|'+lhP;
+  if(key===T3.beadsKey) return; T3.beadsKey=key;
+  const g=T3.gBead; while(g.children.length){ const c=g.children.pop(); disposeObj(c); }
+  T3.beadRuns=[];
+  const col=new THREE.Color(bi.glow);
+  // biotinta FOSFORITA: gel humedo que ADEMAS brilla por dentro. OPACO (sin transmission/
+  // transparent -> no entra en la ordenacion de transparentes = SIN parpadeo al girar). El
+  // "glow" neon lo dan el emissive (del color, ajustable) + el bloom; la "humedad" la dan
+  // el clearcoat pulido + un especular nitido por encima. envMap bajo para no lavar el color.
+  // base OSCURA (el color puro lo aporta el emissive) -> evita que las luces blancas LAVEN el
+  // neon a blanco; el emissive a juego da el glow saturado y el bloom (umbral bajo) lo hace
+  // florecer. clearcoat pulido = brillo humedo nitido por encima. OPACO = sin parpadeo.
+  const gelMat=new THREE.MeshPhysicalMaterial({ color:col.clone().multiplyScalar(0.45), roughness:0.30, metalness:0.0,
+    envMapIntensity:0.22, clearcoat:0.85, clearcoatRoughness:0.10,
+    emissive:col.clone(), emissiveIntensity:BEAD_GLOW_I,
+    sheen:0.5, sheenColor:col.clone(), sheenRoughness:0.5 });
+  T3.gelMat=gelMat;
+  let acc=0, run=null;
+  const flush=()=>{
+    if(run && run.pts.length>=2){
+      // altura VISUAL del cordon segun su capa (apilado exagerado para verse). Sin optico => BEAD_Y.
+      const layerN = (optic && lhP>0) ? Math.max(0, Math.round((run.z - zDepP)/lhP)) : 0;
+      const beadY  = BEAD_Y + layerN*LAYER_VIS_STEP;
+      // 1) quitar puntos duplicados consecutivos (evitan cuspides/NaN)
+      let pts=[run.pts[0]];
+      for(let i=1;i<run.pts.length;i++){ const a=pts[pts.length-1], b=run.pts[i]; if(Math.hypot(b.x-a.x,b.y-a.y)>0.05) pts.push(b); }
+      // 2) detectar camino CERRADO (primer ~ ultimo punto): circulo, cuadrado, anillos...
+      const fp=pts[0], lp=pts[pts.length-1]; const closed=(pts.length>3 && Math.hypot(lp.x-fp.x,lp.y-fp.y)<0.6);
+      if(closed) pts.pop();
+      if(pts.length>=2){
+        // 3) subdividir (~2 mm) para que el tubo SIGA el camino sin sobrepasarlo. Con una
+        //    spline normal el tubo se abultaba en los giros y el gel se salia de la placa.
+        const dense=[]; const N=pts.length; const lim=closed?N:N-1;
+        for(let i=0;i<lim;i++){ const a=pts[i], b=pts[(i+1)%N];
+          const d=Math.hypot(b.x-a.x,b.y-a.y), steps=Math.max(1,Math.round(d/1.5));
+          for(let s=0;s<steps;s++){ const t=s/steps; dense.push(new THREE.Vector3(a.x+(b.x-a.x)*t, beadY, a.y+(b.y-a.y)*t)); } }
+        if(!closed) dense.push(new THREE.Vector3(pts[N-1].x, beadY, pts[N-1].y));
+        // spline CENTRIPETA (no hace overshoot en esquinas) sobre puntos densos -> hugea el camino
+        const curve=new THREE.CatmullRomCurve3(dense, closed, 'centripetal');
+        const segN=Math.max(8, Math.min(2600, Math.round(curve.getLength()*2.2)));
+        const geo=new THREE.TubeGeometry(curve, segN, 0.85, 16, closed);   // mas fino (1.5->0.85) y mas radial (12->16) = mejor resolucion
+        const mesh=new THREE.Mesh(geo, gelMat); mesh.castShadow=true; mesh.renderOrder=2; g.add(mesh);
+        const cap0=new THREE.Mesh(new THREE.SphereGeometry(0.85,16,12), gelMat); cap0.position.copy(dense[0]); g.add(cap0);
+        const cap1=new THREE.Mesh(new THREE.SphereGeometry(0.85,16,12), gelMat); cap1.position.copy(dense[dense.length-1]); g.add(cap1);
+        T3.beadRuns.push({ tStart:run.t0, tEnd:acc, mesh, cap0, cap1, count:(geo.index?geo.index.count:0) });
+      }
+    }
+    run=null;
+  };
+  for(const sg of sim.segs){ const end=acc+sg.dur;
+    if(sg.kind==='deposit'){ if(!run){ run={pts:[{x:sg.a.x,y:sg.a.y}], t0:acc, z:sg.a.z}; } run.pts.push({x:sg.b.x,y:sg.b.y}); }
+    else { flush(); }
+    acc=end;
+  }
+  flush();
+}
+// Cabezal/gantry: partes FIJAS (columna, brazo, dosificador) + grupo MOVIL (carro + soporte
+// + jeringa) que se reposiciona cada frame en updateHead3. Se construye una sola vez.
+function buildHead3(){
+  const root=T3.root;
+  // caja REDONDEADA/BISELADA (ExtrudeGeometry, core THREE) centrada en origen -> el
+  // gantry biselado coherente con la cama. r se autolimita a la pieza.
+  const rbox=(sx,sy,sz,r,bevel)=>{ r=Math.min(r, sx/2-0.1, sy/2-0.1);
+    const sh=new THREE.Shape(); const x0=-sx/2,y0=-sy/2;
+    sh.moveTo(x0+r,y0); sh.lineTo(x0+sx-r,y0); sh.absarc(x0+sx-r,y0+r,r,-Math.PI/2,0,false);
+    sh.lineTo(x0+sx,y0+sy-r); sh.absarc(x0+sx-r,y0+sy-r,r,0,Math.PI/2,false);
+    sh.lineTo(x0+r,y0+sy); sh.absarc(x0+r,y0+sy-r,r,Math.PI/2,Math.PI,false);
+    sh.lineTo(x0,y0+r); sh.absarc(x0+r,y0+r,r,Math.PI,Math.PI*1.5,false);
+    const g=new THREE.ExtrudeGeometry(sh,{depth:Math.max(0.1,sz-2*bevel),bevelEnabled:bevel>0,bevelThickness:bevel,bevelSize:bevel,bevelSegments:2,curveSegments:6,steps:1});
+    g.computeBoundingBox(); const c=new THREE.Vector3(); g.boundingBox.getCenter(c); g.translate(-c.x,-c.y,-c.z); return g;
+  };
+  const matAlu=new THREE.MeshStandardMaterial({color:MAT.alu, roughness:0.35, metalness:0.85});
+  const matAluDk=new THREE.MeshStandardMaterial({color:MAT.aluDk, roughness:0.5, metalness:0.6});
+  const matWhite=new THREE.MeshStandardMaterial({color:MAT.white, roughness:0.6, metalness:0.0});
+  const matAccent=new THREE.MeshStandardMaterial({color:MAT.accent, roughness:0.4, metalness:0.2});
+  const matPump=new THREE.MeshStandardMaterial({color:MAT.pump, roughness:0.55, metalness:0.0});
+  const matSyr=new THREE.MeshPhysicalMaterial({color:MAT.syringe, roughness:0.12, metalness:0.0,
+    transmission:0.5, thickness:2, ior:1.45, transparent:true, envMapIntensity:1.2, clearcoat:0.6});
+  const mk=(geo,mat,x,y,z)=>{ const m=new THREE.Mesh(geo,mat); m.position.set(x,y,z); m.castShadow=true; m.receiveShadow=true; return m; };
+  // fijos (biselados)
+  root.add(mk(rbox(11,70,11,2,0.6), matAlu, -4, 35, -4));        // columna
+  root.add(mk(rbox(14,3.5,14,2.5,0.5), matWhite, -4, 71.75, -4)); // tapa de la columna
+  root.add(mk(rbox(130,8,12,3,0.8), matAlu, 50, 64, -4));        // brazo X
+  root.add(mk(rbox(14,9,12,2.5,0.6), matPump, 96, 3.5, 16));     // caja del dosificador
+  // movil (se traslada en X; las piezas internas se recolocan en Z/Y por frame)
+  const head=new THREE.Group(); root.add(head); T3.head=head;
+  const carriage=mk(rbox(26,16,20,3,1.0), matWhite, 0, 57, -4); head.add(carriage);
+  const support=mk(new THREE.BoxGeometry(14,16,1), matWhite, 0, 50, 0); head.add(support);   // puente carro->caja (se escala SOLO en Z = profundidad)
+  const vArm=mk(rbox(18,22,16,3,0.8), matWhite, 0, 32, 0); head.add(vArm);                    // CAJA de extrusion RIGIDA (FIJA en Y; ya NO se estira)
+  const clamp=mk(rbox(14,5,14,2.4,0.6), matAccent, 0, 0, 0); head.add(clamp);                 // collar teal bajo la caja
+  const body=mk(new THREE.CylinderGeometry(1.3,1.3,1,16), matAluDk, 0, 0, 0); head.add(body); // AGUJA fina que SALE de la caja (se escala en Y)
+  const nozzle=mk(new THREE.CylinderGeometry(0.95,1.5,2.6,14), matAluDk, 0, 0, 0); head.add(nozzle);
+  const tip=new THREE.Mesh(new THREE.SphereGeometry(2.0,18,14),
+    new THREE.MeshStandardMaterial({color:0x56e3d2, emissive:0x2bd4c0, emissiveIntensity:0.7, roughness:0.4}));
+  head.add(tip);
+  // --- EMISOR de fotopolimerizacion: CAJA pegada al lado de la caja del cabezal ---
+  // Carcasa del LED (caja vertical) + soporte de union + lente. Posiciones FIJAS (no flota, no se
+  // estira). Solo el HAZ se reorienta hacia el punto de deposito. Mas grueso que la tinta.
+  const emitMount=new THREE.Mesh(new THREE.BoxGeometry(5,4.5,4.5), matWhite);   // soporte que UNE el modulo a la caja
+  emitMount.castShadow=true; emitMount.visible=false; head.add(emitMount); T3.emitMount=emitMount;
+  const emitBody=new THREE.Mesh(new THREE.BoxGeometry(5.5,16,7), matAluDk);     // carcasa del LED (caja vertical)
+  emitBody.castShadow=true; emitBody.visible=false; head.add(emitBody); T3.emitBody=emitBody;
+  const emitRing=new THREE.Mesh(new THREE.CylinderGeometry(2.5,2.5,1.6,20), matAlu);   // bisel de la lente
+  emitRing.visible=false; head.add(emitRing); T3.emitRing=emitRing;
+  const emitLens=new THREE.Mesh(new THREE.SphereGeometry(2.0,20,16),
+    new THREE.MeshBasicMaterial({ color:0x9a78ff, toneMapped:false }));   // lente emisora (brilla)
+  emitLens.visible=false; head.add(emitLens); T3.emitLens=emitLens;
+  // HAZ tipo laser MAS GRUESO que la tinta (radio 1.1 > 0.85 del cordon) + nucleo brillante. Sin nube.
+  const beam=new THREE.Mesh(new THREE.CylinderGeometry(1.1,0.8,1,16,1,true),
+    new THREE.MeshBasicMaterial({ color:0x7e4dff, transparent:true, opacity:0.0, blending:THREE.AdditiveBlending, depthWrite:false, toneMapped:false }));
+  beam.renderOrder=5; beam.visible=false; head.add(beam); T3.beam=beam;
+  const beamCore=new THREE.Mesh(new THREE.CylinderGeometry(0.45,0.3,1,12,1,true),
+    new THREE.MeshBasicMaterial({ color:0xb27dff, transparent:true, opacity:0.0, blending:THREE.AdditiveBlending, depthWrite:false, toneMapped:false }));
+  beamCore.renderOrder=6; beamCore.visible=false; head.add(beamCore); T3.beamCore=beamCore;
+  // punto de impacto en la muestra: disco nitido (donde fotopolimeriza)
+  const spot=new THREE.Mesh(new THREE.CircleGeometry(2.8, 30),
+    new THREE.MeshBasicMaterial({ color:0xd8ccff, transparent:true, opacity:0.0, blending:THREE.AdditiveBlending, depthWrite:false, toneMapped:false }));
+  spot.rotation.x=-Math.PI/2; spot.renderOrder=6; spot.visible=false; head.add(spot); T3.beamSpot=spot;
+  T3.headParts={ carriage, support, vArm, clamp, body, nozzle, tip };
+}
+// Recoloca el cabezal segun el estado (head.x, head.y=profundidad, head.z=Z real de maquina)
+function updateHead3(st){
+  if(!T3.head) return;
+  const hp=T3.headParts, hx=st.head.x, hz=st.head.y;
+  // altura visual del deposito por capa (apilado exagerado, coherente con los cordones del gel)
+  const lhP=+state.params.layerH||0, zDepP=+state.params.zDeposit||0;
+  const layerN = (state.params.optic && lhP>0) ? Math.max(0, Math.round((st.head.z - zDepP)/lhP)) : 0;
+  const curBeadY = BEAD_Y + layerN*LAYER_VIS_STEP;
+  let tipY = visY(st.head.z);
+  if(state.params.optic && st.kind==='deposit') tipY = curBeadY + 2.2;   // la punta sigue el apilado al curar
+  T3.head.position.x=hx;
+  // puente carro->caja: se escala SOLO en Z (profundidad), nunca en vertical (ya no se "estira")
+  const sLen=Math.max(2, Math.abs(hz+4));
+  hp.support.position.set(0,50,(hz-4)/2); hp.support.scale.z=sLen;
+  // CAJA de extrusion FIJA en Y (rigida): solo se mueve en X/profundidad, NO se estira al bajar
+  const BOXY=32, boxBottom=BOXY-11;
+  hp.vArm.position.set(0, BOXY, hz);
+  hp.clamp.position.set(0, boxBottom-1, hz);
+  // AGUJA: cilindro fino que SALE de la caja y se extiende hasta el punto de deposito (se escala en Y)
+  const nLen=Math.max(1.5, boxBottom-(tipY+0.5));
+  hp.body.position.set(0, (boxBottom+tipY+0.5)/2, hz); hp.body.scale.y=nLen;
+  hp.nozzle.position.set(0, tipY+0.3, hz);
+  hp.tip.position.set(0, tipY, hz);
+  const dep=(st.kind==='deposit');
+  hp.tip.material.color.set(dep?bioink().glow:0x56e3d2);
+  hp.tip.material.emissive.set(dep?bioink().glow:0x2bd4c0);
+  hp.tip.material.emissiveIntensity=dep?1.3:0.6;
+  // HAZ de curado: visible solo con el modulo optico; cono de la punta a la muestra,
+  // mas intenso mientras deposita (cura justo donde deposita) y siguiendo al cabezal.
+  if(T3.beam){
+    const on=!!state.params.optic;
+    [T3.emitMount,T3.emitBody,T3.emitRing,T3.emitLens,T3.beam,T3.beamCore,T3.beamSpot].forEach(o=>o.visible=on);
+    if(on){
+      // modulo OPTICO: CAJA LED FIJA pegada al lado +X de la caja del cabezal (no flota, no se estira)
+      T3.emitBody.position.set(12.5, 32, hz);   // carcasa del LED (caja vertical, fija)
+      T3.emitMount.position.set(8.5, 32, hz);   // soporte que la une a la caja del cabezal
+      T3.emitLens.position.set(11, 24, hz);     // lente abajo, mirando a la muestra
+      T3.emitRing.position.set(11, 25.5, hz);
+      T3.emitLens.material.color.setHex(dep?0xcdbcff:0x9a78ff);
+      // HAZ: de la lente FIJA al punto de deposito (que se mueve) -> el laser alcanza la muestra
+      const sampleY = dep ? curBeadY : Math.max(BEAD_Y, tipY-0.5);
+      const EL = new THREE.Vector3(11, 24, hz);
+      const SP = new THREE.Vector3(1.5, sampleY+0.4, hz);
+      const dir = SP.clone().sub(EL); const len=Math.max(1, dir.length()); dir.normalize();
+      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0), dir);
+      const mid = EL.clone().add(SP).multiplyScalar(0.5);
+      T3.beam.position.copy(mid); T3.beam.quaternion.copy(q); T3.beam.scale.set(1,len,1);
+      T3.beamCore.position.copy(mid); T3.beamCore.quaternion.copy(q); T3.beamCore.scale.set(1,len,1);
+      T3.beam.material.opacity     = dep ? 0.52 : 0.28;
+      T3.beamCore.material.opacity = dep ? 0.66 : 0.40;
+      // impacto en la muestra
+      T3.beamSpot.position.set(1.0, sampleY+0.06, hz);
+      T3.beamSpot.material.opacity = dep ? 0.75 : 0.26;
+      const ss = dep ? 1.0 : 0.72; T3.beamSpot.scale.set(ss,ss,ss);
+    }
+  }
+}
+// Z de maquina -> altura visual en la escena (deposito=suelo, lift=alto, claramente visible)
+function visY(z){ const zd=state.params.zDeposit, zl=state.params.zLift; const f=(z-zd)/Math.max(0.1,(zl-zd)); return 3 + clamp(f,0,1.1)*15; }  // recorrido vertical corto/realista (deposito 3 -> lift ~18)
+
+// ---- timeline de simulacion derivada de buildOperations() ----
+const lerp3=(a,b,f)=>({x:a.x+(b.x-a.x)*f, y:a.y+(b.y-a.y)*f, z:a.z+(b.z-a.z)*f});
+function buildSim(){
+  const built=buildOperations(); const text=opsToGcode(built.ops);
+  const segs=[]; let cur={x:0,y:0,z:0};
+  for(const op of built.ops){
+    if(op.t==='move'){
+      const a={...cur}, b={x:op.x,y:op.y,z:op.z};
+      const Lxy=Math.hypot(b.x-a.x,b.y-a.y), dz=Math.abs(b.z-a.z);
+      let dur = op.kind==='deposit' ? Lxy/Math.max(0.1,state.params.speed)
+              : op.kind==='travel' ? Lxy/(TRAVEL_F/60)
+              : dz/(LOWER_F/60);
+      segs.push({a,b,kind:op.kind,label:op.c||op.kind,dur:Math.max(0.05,dur)});
+      cur=b;
+    } else if(op.t==='dwell'){
+      segs.push({a:{...cur},b:{...cur},kind:'dwell',label:op.c||'pausa',dur:Math.max(0.3,op.ms/1000)});
+    }
+  }
+  sim.segs=segs; sim.total=segs.reduce((s,x)=>s+x.dur,0)||0.001;
+  sim.depAll=segs.filter(s=>s.kind==='deposit');
+  const last=segs[segs.length-1]; sim.park=last?{...last.b}:{x:XY_MIN,y:50,z:state.params.zLift};
+  sim.volUL=Math.round(built.depMM*0.55);
+  sim.safe = validateGcodeBounds(text).length===0 && validateNoHeat(text).clean;
+  // playback comprimido: la previsualizacion dura ~45 s aunque la impresion real
+  // sean minutos (mas calmada). El HUD sigue mostrando el tiempo REAL total, y el
+  // slider de velocidad puede bajar a 0.2 (hasta ~225 s, muy lento).
+  sim.playbackBase = Math.max(1, sim.total/45);
+}
+function simStateAt(t){
+  let acc=0, head=null, kind='done', label='Completado'; const beads=[]; let partial=null;
+  for(const sg of sim.segs){ const end=acc+sg.dur;
+    if(sg.kind==='deposit'){ if(t>=end) beads.push(sg); else if(t>=acc) partial={sg,f:(t-acc)/Math.max(1e-6,sg.dur)}; }
+    if(head===null && t<end){ head=lerp3(sg.a,sg.b,(t-acc)/Math.max(1e-6,sg.dur)); kind=sg.kind; label=sg.label; }
+    acc=end;
+  }
+  if(head===null){ head={...sim.park}; }
+  return {head,kind,label,beads,partial};
+}
+function staticState(){ return {head:{...(sim.park||{x:50,y:50,z:state.params.zLift})}, kind:'ready', label:'Listo', beads:sim.depAll, partial:null}; }
+
+// ---- render de la escena ----
+// Dibuja la escena para el estado st (con three.js). Reconstruye placa/cordones si
+// cambiaron, recoloca el cabezal, revela los cordones segun la simulacion y renderiza.
+function render3d(st){
+  if(!T3.ok) return;
+  T3.controls.update();                 // damping + orbita automatica
+  rebuildDishes3(); rebuildBeads3();    // solo reconstruyen si cambio el estado/sim
+  updateHead3(st);
+  // revelado progresivo de los cordones: durante la simulacion crecen con sim.t;
+  // en reposo/terminado se muestran completos.
+  const revT = sim.playing ? sim.t : sim.total;
+  for(const r of T3.beadRuns){
+    const span=Math.max(1e-6, r.tEnd-r.tStart);
+    const frac=Math.max(0, Math.min(1, (revT-r.tStart)/span));
+    r.mesh.geometry.setDrawRange(0, Math.max(0, Math.ceil(r.count*frac)));
+    r.mesh.visible=frac>0; r.cap0.visible=frac>0; r.cap1.visible=frac>=0.999;
+  }
+  // toggles de vista
+  if(T3.grid) T3.grid.visible=view3.showGrid;
+  if(T3.dirLight) T3.dirLight.castShadow=view3.showShadows;
+  // render: con post-proceso (bloom+DOF) si esta disponible; si no, directo
+  if(T3.composer && T3.usePost){
+    if(T3.bokeh) T3.bokeh.uniforms['focus'].value = T3.camera.position.distanceTo(T3.controls.target);  // sujeto enfocado
+    try{ T3.composer.render(); }
+    catch(e){ T3.usePost=false; T3.renderer.render(T3.scene, T3.camera); }
+  } else {
+    T3.renderer.render(T3.scene, T3.camera);
+  }
+}
+
+// ---- HUD ----
+const fmtClock=(s)=>{ s=Math.max(0,Math.round(s)); const m=Math.floor(s/60),r=s%60; return m+':'+String(r).padStart(2,'0'); };
+function updateHud(st){
+  const el=$('hud-state'); let cls='ready', txt='LISTO';
+  if(sim.playing){ if(st.kind==='dwell'){cls='pause';txt='PAUSA DOSIF.';} else {cls='run';txt='SIMULANDO';} }
+  else if(sim.done){ cls='done'; txt='COMPLETADO ✓'; }
+  if(!sim.safe){ cls='bad'; txt='GCODE NO VÁLIDO'; }
+  el.className='st '+cls; el.textContent=txt;
+  $('hud-xyz').textContent=`X ${st.head.x.toFixed(1)} · Y ${st.head.y.toFixed(1)} · Z ${st.head.z.toFixed(1)}`;
+  $('hud-op').textContent=(st.label||st.kind||'').slice(0,28);
+  $('hud-speed').textContent=(st.kind==='deposit'?state.params.speed.toFixed(1):'—')+' mm/s';
+  $('hud-vol').textContent=sim.volUL+' µL · '+bioink().name;
+  const ct=(sim.playing||sim.done)?sim.t:0;
+  $('hud-time').textContent=fmtClock(ct)+' / '+fmtClock(sim.total)+((sim.playbackBase>1.5)?' ⏩':'');
+  $('hud-bar').style.width=(sim.total?Math.min(100,ct/sim.total*100):0)+'%';
+}
+
+// ---- bucle / control de vista ----
+function resizeCanvas3(){
+  if(!T3.ok) return;
+  const r=cv3.getBoundingClientRect(); const w=Math.max(1,Math.round(r.width)), h=Math.max(1,Math.round(r.height));
+  T3.renderer.setSize(w,h,false);
+  if(T3.composer) T3.composer.setSize(w,h);
+  if(T3.fxaa){ const pr=T3.renderer.getPixelRatio(); T3.fxaa.material.uniforms['resolution'].value.set(1/(w*pr), 1/(h*pr)); }
+  T3.camera.aspect=w/h; T3.camera.updateProjectionMatrix();
+}
+function loop3d(ts){
+  if(state.view!=='3d'){ sim.raf=null; return; }
+  if(!sim.last) sim.last=ts; const dt=Math.min(0.05,(ts-sim.last)/1000); sim.last=ts;
+  // transicion suave de la camara al pulsar un preset de vista
+  if(T3.tween>0){ T3.tween--; T3.camera.position.lerp(T3.goalPos,0.18); T3.controls.target.lerp(T3.goalTarget,0.18); T3.controls.autoRotate=false; }
+  else { T3.controls.autoRotate=view3.autoRotate; }
+  let st;
+  if(sim.playing){ sim.t+=dt*sim.speed*(sim.playbackBase||1); if(sim.t>=sim.total){ sim.t=sim.total; sim.playing=false; sim.done=true; $('sim-btn').textContent='▶ SIMULAR OTRA VEZ'; setSimBtnState(); } st=simStateAt(sim.t); }
+  else if(sim.done){ st=simStateAt(sim.total); }
+  else { st=staticState(); }
+  render3d(st);
+  if(ts-sim.hudLast>100){ updateHud(st); sim.hudLast=ts; }
+  sim.raf=requestAnimationFrame(loop3d);
+}
+function start3dLoop(){ if(!sim.raf){ sim.last=0; sim.raf=requestAnimationFrame(loop3d); } }
+function stop3dLoop(){ if(sim.raf){ cancelAnimationFrame(sim.raf); sim.raf=null; } }
+
+function setSimBtnState(){ const has=state.strokes.some(s=>s.pts.length>=2); const b=$('sim-btn'); b.disabled=!has; b.classList.toggle('pulse', has && !sim.playing); b.title=has?'':'Coloca una placa y dibuja primero'; }
+function setView(v){
+  state.view=v; const is3=(v==='3d');
+  $('view3d').classList.toggle('hidden',!is3);
+  cv.style.pointerEvents=is3?'none':'auto';
+  ['studio-brand','studio-cam','studio-sim','studio-hud','studio-vig'].forEach(id=>$(id).classList.toggle('hidden',!is3));
+  $('hint').classList.toggle('hidden',is3); $('coord-readout').classList.toggle('hidden',is3);
+  document.querySelectorAll('.vt').forEach(b=>b.classList.toggle('active',b.dataset.view===v));
+  if(is3){ init3D(); resizeCanvas3(); buildSim(); rebuildDishes3(); rebuildBeads3(); sim.playing=false; sim.done=false; sim.t=0; $('sim-btn').textContent='▶ SIMULAR IMPRESIÓN'; setSimBtnState(); start3dLoop(); }
+  else { stop3dLoop(); render(); }
+}
+
+// --- presets de camara (OrbitControls). Snap suave (tween) al objetivo elegido. ---
+function camGoto(pos, target){ if(!T3.ok) return; T3.goalPos=new THREE.Vector3(pos[0],pos[1],pos[2]); T3.goalTarget=new THREE.Vector3(target[0],target[1],target[2]); T3.tween=24; }
+function setCamView(which){
+  if(which==='top'){ camGoto([50,240,51],[50,0,50]); }     // cenital
+  else { camGoto([140,115,185],[50,6,50]); }                // 3/4
+  $('cam-top').classList.toggle('on', which==='top');
+  $('cam-iso').classList.toggle('on', which==='iso');
+}
+// botones del estudio
+document.querySelectorAll('.vt').forEach(b=>b.onclick=()=>setView(b.dataset.view));
+$('cam-top').onclick=()=>setCamView('top');
+$('cam-iso').onclick=()=>setCamView('iso');
+$('cam-rot').onclick=()=>{ view3.autoRotate=!view3.autoRotate; if(T3.controls)T3.controls.autoRotate=view3.autoRotate; $('cam-rot').classList.toggle('on',view3.autoRotate); };
+$('cam-shadows').onclick=()=>{ view3.showShadows=!view3.showShadows; $('cam-shadows').classList.toggle('on',view3.showShadows); };
+$('cam-grid').onclick=()=>{ view3.showGrid=!view3.showGrid; $('cam-grid').classList.toggle('on',view3.showGrid); };
+
+// ---- modo presentacion (vista limpia para reuniones): pantalla completa, UI oculta,
+// orbita lenta automatica. No toca el motor ni la simulacion. ----
+function enterPresent(){
+  if(state.view!=='3d') setView('3d');
+  document.body.classList.add('presenting');
+  view3.autoRotate=true; $('cam-rot').classList.add('on'); $('cam-present').classList.add('on');
+  camGoto([140,110,180],[50,6,50]);   // encuadre 3/4 favorecedor
+  resizeCanvas3();
+}
+function exitPresent(){
+  document.body.classList.remove('presenting');
+  $('cam-present').classList.remove('on');
+  resizeCanvas3();
+}
+$('cam-present').onclick=enterPresent;
+$('present-exit').onclick=exitPresent;
+document.addEventListener('keydown', e=>{ if(e.key==='Escape' && document.body.classList.contains('presenting')) exitPresent(); });
+$('sim-speed').oninput=e=>{ sim.speed=+e.target.value; };
+$('sim-btn').onclick=()=>{
+  if(!state.strokes.some(s=>s.pts.length>=2)) return;
+  if(sim.playing){ sim.playing=false; $('sim-btn').textContent='▶ Reanudar'; setSimBtnState(); return; }
+  if(sim.done || sim.t<=0 || sim.t>=sim.total){ buildSim(); sim.t=0; sim.done=false; }
+  sim.playing=true; $('sim-btn').textContent='⏸ Pausar'; setSimBtnState();
+};
+
+// ---- presets de forma (un clic) ----
+function ensureDish(){ if(!state.dishes.length){ addDish(100,50,50); } return (selection&&selection.kind==='dish'&&findDish(selection.id)) || state.dishes[0]; }
+function genCircles(d, rings, inset){
+  const out=[], maxR=d.d/2-inset; if(maxR<=0) return out;
+  for(let k=1;k<=rings;k++){ const r=maxR*k/rings, seg=Math.max(20,Math.round(r*2.2)), pts=[];
+    for(let i=0;i<=seg;i++){ const a=i/seg*2*Math.PI; pts.push(clampXY({x:d.cx+r*Math.cos(a), y:d.cy+r*Math.sin(a)})); }
+    out.push({pts}); }
+  return out;
+}
+// Contorno de cuadrado (solo el perimetro, NO relleno) inscrito en la placa.
+function genSquareOutline(d, inset){
+  const r=d.d/2-inset; if(r<=0) return [];
+  const h=r*0.72;  // semi-lado: las esquinas quedan dentro del circulo
+  const cx=d.cx, cy=d.cy;
+  const pts=[{x:cx-h,y:cy-h},{x:cx+h,y:cy-h},{x:cx+h,y:cy+h},{x:cx-h,y:cy+h},{x:cx-h,y:cy-h}];
+  return [{ pts: pts.map(clampXY) }];
+}
+function applyPreset(kind){
+  pushHistory();
+  const d=ensureDish(); setSelection({kind:'dish',id:d.id});
+  let strokes=[];
+  if(kind==='square'){ strokes=genSquareOutline(d,5); }       // contorno, no relleno
+  else if(kind==='circle'){ strokes=genCircles(d,3,5); }       // un par de anillos, no disco
+  else { $('pat-inset').value=5;
+    if(kind==='mesh'){ $('pat-type').value='grid'; $('pat-orient').value='v'; $('pat-count').value=5; }
+    else if(kind==='zigzag'){ $('pat-type').value='zigzag'; $('pat-orient').value='v'; $('pat-count').value=8; }
+    strokes=genPattern();
+  }
+  if(!strokes.length){ flash('No se pudo generar el patron','info'); return; }
+  strokes.forEach(s=>addStroke(s));
+  setSelection(null); setMode('select'); changed();
+  setView('3d');
+  // Muestra el MODELO TERMINADO (estatico, gel completo); el usuario decide cuando
+  // simular la impresion con el boton. (Antes arrancaba la simulacion directo.)
+  buildSim(); sim.t=0; sim.done=false; sim.playing=false; $('sim-btn').textContent='▶ SIMULAR IMPRESIÓN'; setSimBtnState();
+}
+document.querySelectorAll('.preset-btn').forEach(b=>b.onclick=()=>applyPreset(b.dataset.preset));
+
+// ---- IMPORTAR SVG (offline; reutiliza state + addStroke + changed/buildSim) ----
+// Parsea SVG vectorial a polilineas con la GEOMETRIA NATIVA del navegador (getCTM +
+// getTotalLength/getPointAtLength): soporta <path> con curvas bezier/arcos y las formas
+// basicas, respetando transforms y viewBox. NO toca el gcode, el toolpath ni la seguridad.
+function svgToPolylines(text){
+  if(!text || text.indexOf('<svg')<0) throw new Error('No es un SVG');
+  // Se parsea con innerHTML en un contenedor del documento (no DOMParser): asi los
+  // elementos son SVGGeometryElement reales con getTotalLength/getPointAtLength/getCTM.
+  // Los <script> insertados por innerHTML NO se ejecutan; aun asi los quitamos por higiene.
+  const holder=document.createElement('div');
+  holder.style.cssText='position:absolute;left:-99999px;top:0;width:0;height:0;overflow:hidden';
+  holder.innerHTML=text.replace(/<script[\s\S]*?<\/script>/gi,'');
+  const svg=holder.querySelector('svg');
+  if(!svg) throw new Error('SVG no reconocido');
+  // normaliza el viewBox a 1:1 (width/height = viewBox) para que getCTM no distorsione
+  try{ const vb=svg.viewBox&&svg.viewBox.baseVal; if(vb&&vb.width>0&&vb.height>0){ svg.setAttribute('width',vb.width); svg.setAttribute('height',vb.height); } }catch(e){}
+  document.body.appendChild(holder);
+  const polys=[];
+  try{
+    svg.querySelectorAll('path,polyline,polygon,line,rect,circle,ellipse').forEach(el=>{
+      let ctm=null; try{ ctm=el.getCTM(); }catch(e){}
+      const tx=(x,y)=> ctm ? {x:ctm.a*x+ctm.c*y+ctm.e, y:ctm.b*x+ctm.d*y+ctm.f} : {x,y};
+      const tag=el.tagName.toLowerCase();
+      if(tag==='line'){
+        polys.push([ tx(+el.getAttribute('x1')||0,+el.getAttribute('y1')||0), tx(+el.getAttribute('x2')||0,+el.getAttribute('y2')||0) ]);
+      } else if(tag==='polyline'||tag==='polygon'){
+        const n=(el.getAttribute('points')||'').trim().split(/[\s,]+/).map(parseFloat), pts=[];
+        for(let i=0;i+1<n.length;i+=2) if(isFinite(n[i])&&isFinite(n[i+1])) pts.push(tx(n[i],n[i+1]));
+        if(tag==='polygon'&&pts.length) pts.push(pts[0]);
+        if(pts.length>=2) polys.push(pts);
+      } else {
+        // path / rect / circle / ellipse: muestreo por longitud de arco (curvas y arcos nativos).
+        // Un <path> con varios subtrazos (comandos M) produce SALTOS al muestrear -> se
+        // detectan y se parte en trazos independientes (sin lineas que crucen el hueco).
+        let L=0; try{ L=el.getTotalLength(); }catch(e){ return; }
+        if(!isFinite(L)||L<=0) return;
+        const n=Math.max(16, Math.min(600, Math.ceil(L)));  // ~1 unidad de SVG por segmento
+        const step=L/n; let cur=[], prev=null;
+        for(let i=0;i<=n;i++){ let p; try{ p=el.getPointAtLength(L*i/n); }catch(e){ continue; }
+          if(prev && Math.hypot(p.x-prev.x,p.y-prev.y) > step*2.5){ if(cur.length>=2) polys.push(cur); cur=[]; }
+          cur.push(tx(p.x,p.y)); prev=p;
+        }
+        if(cur.length>=2) polys.push(cur);
+      }
+    });
+  } finally { holder.remove(); }
+  return polys;
+}
+function importSvgText(text, name){
+  let polys;
+  try{ polys=svgToPolylines(text).filter(p=>p&&p.length>=2); }
+  catch(e){ flash('No se pudo leer el SVG'+(name?' ('+name+')':''),'error'); return; }
+  if(!polys.length){ flash('El SVG no tiene formas vectoriales reconocibles','error'); return; }
+  let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity;
+  polys.forEach(p=>p.forEach(q=>{ if(q.x<minX)minX=q.x; if(q.x>maxX)maxX=q.x; if(q.y<minY)minY=q.y; if(q.y>maxY)maxY=q.y; }));
+  const w=maxX-minX, h=maxY-minY;
+  if(!isFinite(w)||!isFinite(h)||(w<=0&&h<=0)){ flash('El SVG no tiene tamaño util','error'); return; }
+  pushHistory();
+  let dish=(selection&&selection.kind==='dish'&&findDish(selection.id)) || state.dishes[0];
+  if(!dish) dish=addDish(60,50,50);                         // placa P60 por defecto si no hay
+  const maxSize=clamp(parseFloat($('svg-size').value)||30, 5, 95);
+  const maxDim=Math.max(w,h)||1, diag=Math.hypot(w,h)||1, dishFit=Math.max(8, dish.d-6);
+  const s=Math.min(maxSize/maxDim, dishFit/diag);           // cabe en el tamaño pedido Y dentro de la placa
+  const bcx=(minX+maxX)/2, bcy=(minY+maxY)/2;
+  const toApp=q=>({ x: dish.cx+(q.x-bcx)*s, y: dish.cy-(q.y-bcy)*s }); // flip Y: SVG y-abajo -> lienzo y-arriba
+  let added=0, anyOut=false;
+  polys.forEach(p=>{ const pts=p.map(toApp);
+    if(pts.some(q=>q.x<XY_MIN||q.x>XY_MAX||q.y<XY_MIN||q.y>XY_MAX)) anyOut=true;
+    addStroke({pts}); added++; });
+  setSelection(null); setMode('select'); changed();
+  if(state.view==='3d') buildSim();
+  flash(`Importado: ${added} trazo${added===1?'':'s'} · tamaño ${(w*s).toFixed(0)}×${(h*s).toFixed(0)} mm`,'ok');
+  if(anyOut) flash('Parte del dibujo se sale del área segura [1-99 mm]; reduce el tamaño máximo','warning');
+}
+(function(){
+  const drop=$('svg-drop'), file=$('svg-file'), btn=$('svg-btn');
+  if(!drop||!file||!btn) return;
+  const okType=f=> f && (/\.svg$/i.test(f.name) || f.type==='image/svg+xml');
+  function take(f){
+    if(!f) return;
+    if(!okType(f)){ flash('Solo SVG vectorial (no imágenes JPG/PNG)','error'); return; }
+    const r=new FileReader();
+    r.onload=()=>importSvgText(String(r.result||''), f.name);
+    r.onerror=()=>flash('No se pudo leer el archivo','error');
+    r.readAsText(f);
+  }
+  btn.onclick=()=>file.click();
+  file.onchange=e=>{ take(e.target.files[0]); file.value=''; };
+  ['dragenter','dragover'].forEach(ev=>drop.addEventListener(ev,e=>{ e.preventDefault(); drop.classList.add('drag'); }));
+  drop.addEventListener('dragleave',e=>{ e.preventDefault(); drop.classList.remove('drag'); });
+  drop.addEventListener('drop',e=>{ e.preventDefault(); drop.classList.remove('drag'); take(e.dataTransfer.files&&e.dataTransfer.files[0]); });
+})();
+
+// ---- splash de bienvenida (solo presentacion; no toca la logica) ----
+(function(){
+  const sp = document.getElementById('splash');
+  if(!sp) return;
+  let closed = false;
+  function onKey(e){ if(e.key==='Escape' || e.key==='Enter') closeSplash(); }
+  function closeSplash(){
+    if(closed) return; closed = true;
+    document.removeEventListener('keydown', onKey);
+    sp.classList.add('closing');
+    setTimeout(()=>{ sp.classList.add('hidden'); }, 460);
+  }
+  sp.addEventListener('click', closeSplash);
+  const go = document.getElementById('splash-go');
+  if(go) go.addEventListener('click', e=>{ e.stopPropagation(); closeSplash(); });
+  document.addEventListener('keydown', onKey);
+})();
+
+// ---- inicializacion ----
+function init(){
+  renderConfigList();
+  if(!loadSession()) loadConfig({ dishes:[], strokes:[], params:{} });
+  bumpIds(); syncControls(); setMode('select');
+  resizeCanvas(); render(); updateOutput();
+  const ro = new ResizeObserver(() => { resizeCanvas(); render(); if(state.view==='3d') resizeCanvas3(); });
+  ro.observe(cv.parentElement);
+  window.addEventListener('resize', () => { resizeCanvas(); render(); if(state.view==='3d') resizeCanvas3(); });
+  console.log('[INIT] BIO STUDIO listo. Arrastra una placa, dibuja y descarga.');
+}
+init();
+</script>
+
+<script>
+/* === Cargador de ejemplos SVG (un clic, SIN ventana del sistema) — solo para demo === */
+(function(){
+  const EJEMPLOS = {
+    lobulillo: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">\n<g fill=\"none\" stroke=\"#000\" stroke-width=\"1.6\">\n<polygon points=\"50,10 84.6,30 84.6,70 50,90 15.4,70 15.4,30\"/>\n<polygon points=\"50,26 71,38 71,62 50,74 29,62 29,38\"/>\n<line x1=\"50\" y1=\"50\" x2=\"50\" y2=\"10\"/>\n<line x1=\"50\" y1=\"50\" x2=\"84.6\" y2=\"30\"/>\n<line x1=\"50\" y1=\"50\" x2=\"84.6\" y2=\"70\"/>\n<line x1=\"50\" y1=\"50\" x2=\"50\" y2=\"90\"/>\n<line x1=\"50\" y1=\"50\" x2=\"15.4\" y2=\"70\"/>\n<line x1=\"50\" y1=\"50\" x2=\"15.4\" y2=\"30\"/>\n<circle cx=\"50\" cy=\"50\" r=\"3\"/>\n</g></svg>\n",
+    panal:     "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">\n<g fill=\"none\" stroke=\"#000\" stroke-width=\"1.4\">\n<polygon points=\"50,18 59,23 59,33 50,38 41,33 41,23\"/>\n<polygon points=\"32,18 41,23 41,33 32,38 23,33 23,23\"/>\n<polygon points=\"68,18 77,23 77,33 68,38 59,33 59,23\"/>\n<polygon points=\"41,33 50,38 50,48 41,53 32,48 32,38\"/>\n<polygon points=\"59,33 68,38 68,48 59,53 50,48 50,38\"/>\n<polygon points=\"23,33 32,38 32,48 23,53 14,48 14,38\"/>\n<polygon points=\"77,33 86,38 86,48 77,53 68,48 68,38\"/>\n<polygon points=\"50,48 59,53 59,63 50,68 41,63 41,53\"/>\n<polygon points=\"32,48 41,53 41,63 32,68 23,63 23,53\"/>\n<polygon points=\"68,48 77,53 77,63 68,68 59,63 59,53\"/>\n<polygon points=\"41,63 50,68 50,78 41,83 32,78 32,68\"/>\n<polygon points=\"59,63 68,68 68,78 59,83 50,78 50,68\"/>\n</g></svg>\n",
+    espiral:   "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">\n<path fill=\"none\" stroke=\"#000\" stroke-width=\"1.8\" d=\"M50 50\n m0 -4 a4 4 0 1 1 -0.1 0 m0.1 -6 a10 10 0 1 1 -0.1 0 m0.1 -6 a16 16 0 1 1 -0.1 0 m0.1 -6 a22 22 0 1 1 -0.1 0 m0.1 -6 a28 28 0 1 1 -0.1 0 m0.1 -6 a34 34 0 1 1 -0.1 0\"/>\n</svg>\n",
+    malla:     "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">\n<g fill=\"none\" stroke=\"#000\" stroke-width=\"1.5\">\n<circle cx=\"50\" cy=\"50\" r=\"40\"/>\n<line x1=\"26\" y1=\"18\" x2=\"26\" y2=\"82\"/><line x1=\"38\" y1=\"12\" x2=\"38\" y2=\"88\"/>\n<line x1=\"50\" y1=\"10\" x2=\"50\" y2=\"90\"/><line x1=\"62\" y1=\"12\" x2=\"62\" y2=\"88\"/>\n<line x1=\"74\" y1=\"18\" x2=\"74\" y2=\"82\"/>\n<line x1=\"18\" y1=\"26\" x2=\"82\" y2=\"26\"/><line x1=\"12\" y1=\"38\" x2=\"88\" y2=\"38\"/>\n<line x1=\"10\" y1=\"50\" x2=\"90\" y2=\"50\"/><line x1=\"12\" y1=\"62\" x2=\"88\" y2=\"62\"/>\n<line x1=\"18\" y1=\"74\" x2=\"82\" y2=\"74\"/>\n</g></svg>\n"
+  };
+  function cargar(id){
+    const svg = EJEMPLOS[id]; if(!svg || typeof importSvgText!=='function') return;
+    try{ const sz=document.getElementById('svg-size'); if(sz) sz.value = 90; }catch(e){}
+    importSvgText(svg, id + '.svg');
+  }
+  document.querySelectorAll('.btn-demo').forEach(function(b){
+    b.addEventListener('click', function(){ cargar(b.dataset.demo); });
+  });
+})();
+</script>
+</body>
+</html>
